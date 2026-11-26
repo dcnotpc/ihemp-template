@@ -25,6 +25,8 @@ export function getEnvironment(): Environment {
   const vercelEnv = process.env.VERCEL_ENV;
   if (vercelEnv === "production") return "production";
   if (vercelEnv === "preview") return "preview";
+  // Cloudflare Pages sets CF_PAGES=1 at build time (production branch deploys only)
+  if (process.env.CF_PAGES) return "production";
   // Local dev: NODE_ENV === "development"; also catches test environments
   return "development";
 }

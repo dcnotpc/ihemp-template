@@ -82,7 +82,8 @@ runBuildTimeValidation();
 // ─── Next.js config ───────────────────────────────────────────────────────────
 
 const nextConfig: NextConfig = {
-  output: "standalone",
+  // Cloudflare Pages: fully static export (no server runtime, no image optimizer)
+  output: "export",
   env: {
     NEXT_PUBLIC_STATE: process.env.NEXT_PUBLIC_STATE || "colorado",
   },

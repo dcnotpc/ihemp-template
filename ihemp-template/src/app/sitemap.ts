@@ -10,6 +10,9 @@ import type { MetadataRoute } from "next";
 import { getAllPosts } from "@/lib/blog";
 import { stateConfig } from "@/config/state";
 
+// Static export (Cloudflare Pages): must be explicitly static, generated at build time
+export const dynamic = "force-static";
+
 export default function sitemap(): MetadataRoute.Sitemap {
   const baseUrl = `https://${stateConfig.domain}`;
 

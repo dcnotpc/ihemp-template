@@ -1,7 +1,7 @@
 import { getPostBySlug, getAllPosts, getEnvironment } from "@/lib/blog";
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import Image from "next/image";
+import StaticImage from "@/components/StaticImage";
 import { MDXRemote } from "next-mdx-remote/rsc";
 import { mdxComponents } from "@/lib/mdx-components";
 import type { Metadata } from "next";
@@ -95,14 +95,13 @@ export default async function BlogPost({ params }: { params: Promise<{ slug: str
           {/* Featured image */}
           {post.featuredImage && (
             <div className="mb-8 -mx-8 md:-mx-12 -mt-8 rounded-t-2xl overflow-hidden">
-              <Image
+              <StaticImage
                 src={post.featuredImage}
                 alt={post.title}
                 width={900}
                 height={500}
                 className="w-full object-cover"
                 priority
-                unoptimized
               />
             </div>
           )}
