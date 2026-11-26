@@ -21,7 +21,8 @@
 #                 pilot.
 #
 # Auto-triggers (path filters) run ONLY on main — they activate at cutover.
-# The pilot branch runs exclusively via workflow_dispatch.
+# On the pilot branch, pushes trigger pilot-only runs (input defaults
+# env=pilot, states=ohio); workflow_dispatch can target any state list.
 
 name: cf-deploy
 
@@ -46,7 +47,10 @@ on:
         default: "manual deploy"
 
   push:
-    branches: [main]
+    # main activates at cutover. The pilot branch triggers pilot-only runs
+    # (declared input defaults: env=pilot, states=ohio) while the pilot is
+    # being validated — push here can never deploy the production workers.
+    branches: [main, "task4-cf-pilot"]
     # Selective state deploys: content/<state>/** touches only that state.
     paths:
       - "content/ohio/**"
