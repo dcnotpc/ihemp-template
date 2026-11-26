@@ -70,6 +70,7 @@ jobs:
       states: ${{ steps.resolve.outputs.states }}
       env: ${{ steps.resolve.outputs.env }}
       preview: ${{ steps.resolve.outputs.preview }}
+      ga: ${{ steps.resolve.outputs.ga }}
     steps:
       - id: resolve
         # Dispatch: explicit list. Push to main: derive from changed paths —
@@ -87,8 +88,16 @@ jobs:
             # because no production domain points at Cloudflare yet.
           fi
           case "$env" in
-            pilot) preview=1 ;;
-            *) preview=0 ;;
+            pilot)
+              preview=1
+              # Pilot must NEVER send to the production GA4 property:
+              # test traffic on workers.dev would contaminate analytics.
+              ga=""
+              ;;
+            *)
+              preview=0
+              ga="${{ vars.NEXT_PUBLIC_GA_ID || secrets.NEXT_PUBLIC_GA_ID }}"
+              ;;
           esac
           # "all" = the full 17-state network (state slugs from src/config/state.ts)
           if [ "$states" = "all" ]; then
@@ -99,6 +108,7 @@ jobs:
           echo "states=$states_json" >> "$GITHUB_OUTPUT"
           echo "env=$env" >> "$GITHUB_OUTPUT"
           echo "preview=$preview" >> "$GITHUB_OUTPUT"
+          echo "ga=$ga" >> "$GITHUB_OUTPUT"
 
   build-deploy:
     needs: resolve
@@ -129,7 +139,12 @@ jobs:
           NEXT_PUBLIC_STATE: ${{ matrix.state }}
           CF_PAGES: "1"
           NEXT_PUBLIC_PREVIEW: ${{ needs.resolve.outputs.preview }}
-          NEXT_PUBLIC_GA_ID: ${{ vars.NEXT_PUBLIC_GA_ID || secrets.NEXT_PUBLIC_GA_ID }}
+          # pilot => empty (resolved above) — pilot traffic must never reach
+          # the production GA4 property
+          NEXT_PUBLIC_GA_ID: ${{ needs.resolve.outputs.ga }}
+          # Build marker shown in the preview banner; identifies which
+          # deployment (or rollback) is live
+          NEXT_PUBLIC_BUILD_TAG: "gha-${{ github.run_id }}.${{ matrix.state }}"
         run: npm run build
 
       - name: Render Wrangler config
@@ -139,7 +154,7 @@ jobs:
           {
             echo "name = \"${NAME}\""
             echo "compatibility_date = \"$(date -u +%Y-%m-%d)\""
-            echo "assets = { directory = \"./out\", not_found_handling = \"404.html\" }"
+            echo "assets = { directory = \"./out\", not_found_handling = \"404-page\" }"
           } > "wrangler.${ENV}.toml"
           echo "Deploying worker: ${NAME}"
 
@@ -147,7 +162,8 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx wrangler deploy --config "wrangler.${ENV}.toml" --no-bundle --minify=false
+        # Same invocation verified locally against the CF API
+        run: npx wrangler deploy --config "wrangler.${ENV}.toml"
 
       - name: Verify deployment
         env:
@@ -156,8 +172,26 @@ jobs:
         run: |
           NAME="ihemp-${STATE}"
           [ "$ENV" = "pilot" ] && NAME="${NAME}-pilot"
-          URL="https://${NAME}.${CLOUDFLARE_ACCOUNT_ID}.workers.dev"
+          # Resolve the real preview subdomain from the API — workers.dev
+          # subdomains key on the account NAME, not the account ID
+          SUB="$(curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$NAME" \
+            | jq -r '.result.subdomain // empty')"
+          [ -n "$SUB" ] || { echo "Could not resolve subdomain for $NAME"; exit 1; }
+          URL="https://${NAME}.${SUB}.workers.dev"
           echo "Live at: $URL"
           code="$(curl -s -o /dev/null -w '%{http_code}' "$URL/")"
           [ "$code" = "200" ] || { echo "Deploy verification failed (HTTP $code)"; exit 1; }
           echo "Verified HTTP 200 on $URL"
+          if [ "$ENV" = "pilot" ]; then
+            # Pilot safety invariants, checked against the LIVE worker
+            robots="$(curl -s "$URL/robots.txt")"
+            if ! echo "$robots" | grep -q 'Disallow: /'; then
+              echo "FAIL: pilot robots.txt missing 'Disallow: /'"; exit 1
+            fi
+            home="$(curl -s "$URL/")"
+            if echo "$home" | grep -qi 'googletagmanager'; then
+              echo "FAIL: Google tag found on pilot — GA4 contamination"; exit 1
+            fi
+            echo "Pilot invariants OK: robots disallow-all, no GA tag"
+          fi

@@ -6,6 +6,7 @@ import Header from "@/components/layout/Header";
 import Footer from "@/components/layout/Footer";
 import { stateConfig } from "@/config/state";
 import GoogleAnalytics from "@/components/GoogleAnalytics";
+import PilotBanner from "@/components/PilotBanner";
 import { absoluteUrl, isPreviewBuild } from "@/lib/seo";
 
 const inter = Inter({ subsets: ["latin"] });
@@ -65,6 +66,7 @@ export default function RootLayout({
     <html lang="en">
       <body className={`${inter.className} ${fredoka.variable} bg-hemp-cream text-hemp-brown min-h-screen flex flex-col`} style={themeStyle}>
         <GoogleAnalytics />
+        <PilotBanner />
         <Header />
         <main className="flex-grow">
           {children}

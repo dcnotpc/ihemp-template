@@ -13,4 +13,4 @@
 name = "ihemp-ohio-pilot"
 compatibility_date = "2026-11-26"
 
-assets = { directory = "./out", not_found_handling = "404.html" }
+assets = { directory = "./out", not_found_handling = "404-page" }
