@@ -7,6 +7,7 @@ import { mdxComponents } from "@/lib/mdx-components";
 import type { Metadata } from "next";
 import DraftBanner from "@/components/DraftBanner";
 import { stateConfig } from "@/config/state";
+import { pageMetadata } from "@/lib/seo";
 
 // ─── Static params ─────────────────────────────────────────────────────────────
 // In production: only published posts that are visible on THIS state site
@@ -40,16 +41,24 @@ export async function generateMetadata(
   if (!post) return {};
 
   const isUnpublished = post.status !== "published";
+  const path = `/blog/${post.slug}`;
 
-  return {
+  const meta = pageMetadata({
+    path,
     title: post.title,
     description: post.excerpt,
-    // Non-published posts in preview/dev get noindex so search engines never
-    // index a draft that accidentally gets a shareable preview URL.
-    ...(isUnpublished
-      ? { robots: { index: false, follow: false } }
-      : {}),
-  };
+    type: "article",
+    image: post.featuredImage,
+    publishedTime: post.date ? new Date(post.date).toISOString() : undefined,
+    modifiedTime: post.reviewedAt ? new Date(post.reviewedAt).toISOString() : undefined,
+  });
+
+  // Non-published posts in preview/dev get noindex so search engines never
+  // index a draft that accidentally gets a shareable preview URL.
+  if (isUnpublished) {
+    meta.robots = { index: false, follow: false };
+  }
+  return meta;
 }
 
 // ─── Page ──────────────────────────────────────────────────────────────────────

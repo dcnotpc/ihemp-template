@@ -16,11 +16,12 @@ export const dynamic = "force-static";
 export default function sitemap(): MetadataRoute.Sitemap {
   const baseUrl = `https://${stateConfig.domain}`;
 
-  // Always production-only — never include unpublished posts in the sitemap
+  // Always production-only — never include unpublished posts in the sitemap,
+  // in any environment (explicit filter: preview builds must not leak drafts).
   const publishedPosts = getAllPosts({
     stateSlug: stateConfig.slug,
-    includeUnpublished: false,
-  });
+    includeUnpublished: true,
+  }).filter((p) => p.status === "published");
 
   const postEntries: MetadataRoute.Sitemap = publishedPosts.map((post) => ({
     url: `${baseUrl}/blog/${post.slug}`,

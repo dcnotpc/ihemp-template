@@ -6,14 +6,44 @@ import Header from "@/components/layout/Header";
 import Footer from "@/components/layout/Footer";
 import { stateConfig } from "@/config/state";
 import GoogleAnalytics from "@/components/GoogleAnalytics";
+import { absoluteUrl, isPreviewBuild } from "@/lib/seo";
 
 const inter = Inter({ subsets: ["latin"] });
 const fredoka = Fredoka({ subsets: ["latin"], weight: ["700"], variable: "--font-fredoka" });
 
-export const metadata: Metadata = {
-  title: stateConfig.siteName,
-  description: stateConfig.description,
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const preview = isPreviewBuild();
+  return {
+    metadataBase: new URL(absoluteUrl()),
+    title: stateConfig.siteName,
+    description: stateConfig.description,
+    ...(preview
+      ? {}
+      : { alternates: { canonical: "/" } }),
+    openGraph: {
+      title: stateConfig.siteName,
+      description: stateConfig.description,
+      url: absoluteUrl("/"),
+      type: "website",
+      siteName: stateConfig.siteName,
+      locale: "en_US",
+    },
+    twitter: {
+      card: "summary",
+      title: stateConfig.siteName,
+      description: stateConfig.description,
+    },
+    ...(preview
+      ? {
+          robots: {
+            index: false,
+            follow: false,
+            googleBot: { index: false, follow: false },
+          },
+        }
+      : {}),
+  };
+}
 
 const themeStyle = {
   "--color-hemp-green": stateConfig.theme.colors.primary,

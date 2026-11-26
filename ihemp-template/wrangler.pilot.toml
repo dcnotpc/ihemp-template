@@ -1,0 +1,16 @@
+# Cloudflare Workers Static Assets — per-state config
+#
+# Generated per state by the GitHub Actions workflow (cf-deploy.yml).
+# The workflow renders one of these at build time; this file is the
+# reference template for the PILOT worker (workers.dev preview).
+#
+# Production (post-approval) uses the same shape with:
+#   name = "ihemp-ohio"  (no -pilot suffix) + custom domain ihempohio.com
+#
+# Static asset requests on Workers are free and unlimited (no build
+# minutes consumed by direct uploads via `wrangler deploy`).
+
+name = "ihemp-ohio-pilot"
+compatibility_date = "2026-11-26"
+
+assets = { directory = "./out", not_found_handling = "404.html" }

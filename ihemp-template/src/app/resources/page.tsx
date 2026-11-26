@@ -4,11 +4,13 @@ import { stateConfig } from '@/config/state'
 import { getStateBySlug } from '@/data/states'
 import Link from 'next/link'
 import CbdSampleOffer from '@/components/CbdSampleOffer'
+import { pageMetadata } from '@/lib/seo'
 
-export const metadata: Metadata = {
+export const metadata = pageMetadata({
+  path: '/resources',
   title: `${stateConfig.pages.resources.title} | ${stateConfig.siteName}`,
   description: stateConfig.pages.resources.description,
-}
+})
 
 export default function Resources() {
   const stateData = getStateBySlug(stateConfig.slug)

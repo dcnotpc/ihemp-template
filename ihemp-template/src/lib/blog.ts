@@ -3,10 +3,30 @@ import path from "path";
 import matter from "gray-matter";
 import { validateFrontmatter } from "@/lib/content-validator";
 
-const postsDirectory = path.join(process.cwd(), "content/blog");
-
 // Supported extensions — .md during transition, .mdx going forward
 const SUPPORTED_EXTENSIONS = [".md", ".mdx"];
+
+// ─── Content directory layout (Task 4 selective-deployment reorg) ────────────
+//
+//   content/shared/blog/   — network-wide posts (states: ["all"] or multi-state)
+//   content/<state>/blog/  — single-state posts; deployed only with that state
+//   content/drafts/        — staging area, never loaded at build time
+//
+// A state build loads shared + its own state directory. On slug collision the
+// state-specific file wins (it is more specific).
+//
+const siteState = (process.env.NEXT_PUBLIC_STATE || "").toLowerCase();
+
+function getPostsDirectories(): string[] {
+  const dirs = [path.join(process.cwd(), "content/shared/blog")];
+  if (siteState) {
+    dirs.push(path.join(process.cwd(), "content", siteState, "blog"));
+  }
+  return dirs;
+}
+
+// Legacy fallback: pre-reorg single directory (keeps dev branches working)
+const legacyPostsDirectory = path.join(process.cwd(), "content/blog");
 
 // ─── Environment-aware visibility ─────────────────────────────────────────────
 //
@@ -110,9 +130,42 @@ export function deriveExcerptFromBody(body: string, maxLength = 160): string {
 
 // ─── Internal helpers ─────────────────────────────────────────────────────────
 
+function getPostDirectories(): string[] {
+  const dirs = getPostsDirectories();
+  // Legacy fallback for pre-reorg trees (dev branches without the reorg)
+  if (!fs.existsSync(dirs[0]) && fs.existsSync(legacyPostsDirectory)) {
+    return [legacyPostsDirectory];
+  }
+  return dirs;
+}
+
+/**
+ * Read all post files from the shared + state directories.
+ * Returns [slug, filePath] with state-specific files winning slug collisions.
+ */
+function collectPostFiles(): Map<string, string> {
+  const slugMap = new Map<string, string>();
+  // shared first, state second → state overwrites shared on collision
+  for (const dir of getPostDirectories()) {
+    if (!fs.existsSync(dir)) continue;
+    const files = fs.readdirSync(dir).filter((f) =>
+      SUPPORTED_EXTENSIONS.some((ext) => f.endsWith(ext))
+    );
+    for (const filename of files) {
+      const ext = SUPPORTED_EXTENSIONS.find((e) => filename.endsWith(e))!;
+      const slug = filename.slice(0, -ext.length);
+      slugMap.set(slug, path.join(dir, filename));
+    }
+  }
+  return slugMap;
+}
+
 function findPostFile(slug: string): string | null {
+  const winning = collectPostFiles().get(slug);
+  if (winning) return winning;
+  // Fallback: legacy single directory
   for (const ext of SUPPORTED_EXTENSIONS) {
-    const filePath = path.join(postsDirectory, `${slug}${ext}`);
+    const filePath = path.join(legacyPostsDirectory, `${slug}${ext}`);
     if (fs.existsSync(filePath)) return filePath;
   }
   return null;
@@ -189,25 +242,10 @@ export function getAllPosts(
 
   const { stateSlug, includeUnpublished = false } = opts;
 
-  if (!fs.existsSync(postsDirectory)) return [];
+  const slugMap = collectPostFiles();
+  if (slugMap.size === 0) return [];
 
-  const files = fs.readdirSync(postsDirectory).filter((f) =>
-    SUPPORTED_EXTENSIONS.some((ext) => f.endsWith(ext))
-  );
-
-  // Deduplicate slugs — if both .md and .mdx exist, prefer .mdx
-  const slugMap = new Map<string, string>();
-  for (const filename of files) {
-    const ext = SUPPORTED_EXTENSIONS.find((e) => filename.endsWith(e))!;
-    const slug = filename.slice(0, -ext.length);
-    const existing = slugMap.get(slug);
-    if (!existing || (existing.endsWith(".md") && ext === ".mdx")) {
-      slugMap.set(slug, filename);
-    }
-  }
-
-  const posts: (PostMeta | null)[] = Array.from(slugMap.entries()).map(([slug, filename]) => {
-    const filePath = path.join(postsDirectory, filename);
+  const posts: (PostMeta | null)[] = Array.from(slugMap.entries()).map(([slug, filePath]) => {
     const fileContents = fs.readFileSync(filePath, "utf8");
     const { data, content: body } = matter(fileContents);
 

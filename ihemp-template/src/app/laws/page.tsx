@@ -1,11 +1,13 @@
 import { stateConfig } from '@/config/state'
 import { getStateBySlug } from '@/data/states'
 import Link from 'next/link'
+import { pageMetadata } from '@/lib/seo'
 
-export const metadata = {
+export const metadata = pageMetadata({
+  path: '/laws',
   title: `${stateConfig.pages.laws.title} | ${stateConfig.siteName}`,
   description: stateConfig.pages.laws.description,
-}
+})
 
 export default function Laws() {
   const stateData = getStateBySlug(stateConfig.slug)
