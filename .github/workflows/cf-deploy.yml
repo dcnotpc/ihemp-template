@@ -1,0 +1,234 @@
+# iHemp — Cloudflare Workers Static Assets deployment
+#
+# Architecture (approved 2026-11-26):
+#   GitHub Actions builds the static export per state and uploads directly
+#   to Cloudflare Workers via wrangler (zero Cloudflare build minutes).
+#
+# Location (Task 5, 2026-12-13): GitHub only reads workflows from the
+# repository ROOT .github/workflows/. This file previously lived in the nested
+# app (ihemp-template/.github/), where GitHub never registered it. The app is
+# in the nested ihemp-template/ directory, so every step runs there.
+#
+# Publishing modes:
+#   • Immediate: dispatch this workflow right after an urgent article lands.
+#   • Weekly batch (default): one dispatch lists all affected states.
+#
+# Environments:
+#   • pilot:      worker ihemp-<state>-pilot, workers.dev URL,
+#                 NEXT_PUBLIC_PREVIEW=1 (noindex + robots disallow-all), no GA.
+#   • production: worker ihemp-<state>, canonical indexing, GA4.
+#
+# Production safety (fail-closed, Task 5):
+#   1. Automatic production deploys (push to main) deploy ONLY the states in
+#      repo variable CUTOVER_STATES. Unset/empty => push to main deploys
+#      NOTHING. Nothing goes to production automatically until Dave sets it.
+#   2. Every production run (push or dispatch) may only target states listed
+#      in repo variable PRODUCTION_ALLOWED_STATES (default "ohio"). Any other
+#      state fails the run before anything is built. Ohio-only until the 48 h
+#      stability report is accepted (IH-STATE restriction).
+#   3. Production jobs run in the GitHub environment "cloudflare-production".
+#      Add required reviewers to it in repo settings to get a manual gate.
+#   4. Production requires NEXT_PUBLIC_GA_ID (repo variable); a production
+#      build without GA fails instead of silently losing analytics.
+#
+# Repo variables used: CUTOVER_STATES, PRODUCTION_ALLOWED_STATES,
+#   NEXT_PUBLIC_GA_ID, VERIFY_CUSTOM_DOMAIN ("1" after DNS cutover: also
+#   verify the state's own domain, e.g. https://ihempohio.com).
+
+name: cf-deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      states:
+        description: "Comma-separated state slugs to deploy (default: ohio)"
+        required: false
+        default: "ohio"
+      env:
+        description: "Target environment"
+        type: choice
+        options:
+          - pilot
+          - production
+        required: true
+        default: pilot
+      message:
+        description: "Deploy commit message (batch description / urgent article)"
+        required: false
+        default: "manual deploy"
+
+  push:
+    # main = production (gated by CUTOVER_STATES, see header).
+    # task4-cf-pilot = pilot-only runs (env=pilot, states=ohio).
+    branches: [main, "task4-cf-pilot"]
+    paths:
+      - "ihemp-template/content/**"
+      - "ihemp-template/src/**"
+      - "ihemp-template/public/**"
+      - "ihemp-template/next.config.ts"
+      - "ihemp-template/package.json"
+      - "ihemp-template/package-lock.json"
+      - ".github/workflows/cf-deploy.yml"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: ihemp-template
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      states: ${{ steps.resolve.outputs.states }}
+      env: ${{ steps.resolve.outputs.env }}
+      preview: ${{ steps.resolve.outputs.preview }}
+      ga: ${{ steps.resolve.outputs.ga }}
+      skip: ${{ steps.resolve.outputs.skip }}
+    steps:
+      - id: resolve
+        working-directory: .
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          IN_STATES: ${{ inputs.states }}
+          IN_ENV: ${{ inputs.env }}
+          CUTOVER_STATES: ${{ vars.CUTOVER_STATES }}
+          ALLOWED: ${{ vars.PRODUCTION_ALLOWED_STATES || 'ohio' }}
+          GA_ID: ${{ vars.NEXT_PUBLIC_GA_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${IN_STATES:=}" "${IN_ENV:=}" "${CUTOVER_STATES:=}" "${GA_ID:=}" "${ALLOWED:=ohio}"
+          norm() { echo "$1" | tr ',' ' ' | xargs -n1 2>/dev/null | grep -v '^$' | sort -u | xargs || true; }
+          skip=0
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            env="$IN_ENV"; states="$(norm "$IN_STATES")"
+          elif [ "$REF_NAME" = "task4-cf-pilot" ]; then
+            env="pilot"; states="ohio"
+          else
+            env="production"; states="$(norm "$CUTOVER_STATES")"
+            if [ -z "$states" ]; then
+              echo "::notice::CUTOVER_STATES is empty: push to main deploys nothing to Cloudflare."
+              skip=1
+            fi
+          fi
+          [ "$states" = "all" ] && states="alabama arkansas california colorado florida georgia indiana iowa kansas kentucky michigan mississippi nebraska ohio oklahoma tennessee texas"
+          for s in $states; do
+            [[ "$s" =~ ^[a-z]+$ ]] || { echo "::error::invalid state slug '$s'"; exit 1; }
+          done
+          case "$env" in
+            pilot) preview=1; ga="" ;;
+            production)
+              preview=0; ga="$GA_ID"
+              allowed=" $(norm "$ALLOWED") "
+              for s in $states; do
+                case "$allowed" in *" $s "*) ;; *) echo "::error::'$s' is not in PRODUCTION_ALLOWED_STATES ($allowed)"; exit 1 ;; esac
+              done
+              if [ "$skip" = 0 ] && [ -z "$ga" ]; then
+                echo "::error::NEXT_PUBLIC_GA_ID repo variable is not set; refusing a production build without analytics"; exit 1
+              fi
+              ;;
+            *) echo "::error::unknown env '$env'"; exit 1 ;;
+          esac
+          [ -n "$states" ] || skip=1
+          {
+            if [ -n "$states" ]; then echo "states=$(printf '%s\n' $states | jq -R . | jq -cs .)"; else echo 'states=[]'; fi
+            echo "env=$env"; echo "preview=$preview"; echo "ga=$ga"; echo "skip=$skip"
+          } >> "$GITHUB_OUTPUT"
+          echo "env=$env states=[$states] skip=$skip"
+
+  build-deploy:
+    needs: resolve
+    if: needs.resolve.outputs.skip != '1'
+    runs-on: ubuntu-latest
+    environment: ${{ needs.resolve.outputs.env == 'production' && 'cloudflare-production' || 'cloudflare-pilot' }}
+    concurrency:
+      group: cf-${{ needs.resolve.outputs.env }}-${{ matrix.state }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        state: ${{ fromJson(needs.resolve.outputs.states) }}
+    env:
+      STATE: ${{ matrix.state }}
+      ENV: ${{ needs.resolve.outputs.env }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: ihemp-template/package-lock.json
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: Tests
+        run: npm test --if-present
+
+      - name: Build static export
+        env:
+          NEXT_PUBLIC_STATE: ${{ matrix.state }}
+          CF_PAGES: "1"
+          NEXT_PUBLIC_PREVIEW: ${{ needs.resolve.outputs.preview }}
+          NEXT_PUBLIC_GA_ID: ${{ needs.resolve.outputs.ga }}
+          NEXT_PUBLIC_BUILD_TAG: "gha-${{ github.run_id }}.${{ matrix.state }}"
+        run: npm run build
+
+      - name: Render Wrangler config
+        run: |
+          NAME="ihemp-${STATE}"
+          [ "$ENV" = "pilot" ] && NAME="${NAME}-pilot"
+          {
+            echo "name = \"${NAME}\""
+            echo "compatibility_date = \"$(date -u +%Y-%m-%d)\""
+            echo "assets = { directory = \"./out\", not_found_handling = \"404-page\" }"
+          } > "wrangler.${ENV}.toml"
+          echo "Deploying worker: ${NAME}"
+
+      - name: Upload to Cloudflare (direct, zero build minutes)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # untrusted text passed via env, never interpolated into the script
+          DEPLOY_MSG: ${{ inputs.message || github.event.head_commit.message || 'push' }}
+        run: npx wrangler deploy --config "wrangler.${ENV}.toml" --message "${DEPLOY_MSG:0:100}"
+
+      - name: Verify deployment
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          VERIFY_CUSTOM_DOMAIN: ${{ vars.VERIFY_CUSTOM_DOMAIN }}
+          BUILD_TAG: "gha-${{ github.run_id }}.${{ matrix.state }}"
+        run: |
+          NAME="ihemp-${STATE}"
+          [ "$ENV" = "pilot" ] && NAME="${NAME}-pilot"
+          SUB="$(curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$NAME" \
+            | jq -r '.result.subdomain // empty')"
+          # Same lookup verified in the Task 4 pilot
+          [ -n "$SUB" ] || { echo "Could not resolve subdomain for $NAME"; exit 1; }
+          URLS="https://${NAME}.${SUB}.workers.dev"
+          if [ "$ENV" = "production" ] && [ "$VERIFY_CUSTOM_DOMAIN" = "1" ]; then
+            DOMAIN="ihemp${STATE}.com"; [ "$STATE" = "michigan" ] && DOMAIN="ihempmi.com"   # never ihempmichigan.com
+            URLS="$URLS https://${DOMAIN}"
+          fi
+          for URL in $URLS; do
+            code="$(curl -s -o /dev/null -w '%{http_code}' "$URL/")"
+            [ "$code" = "200" ] || { echo "FAIL: HTTP $code on $URL"; exit 1; }
+            robots="$(curl -s "$URL/robots.txt")"
+            home="$(curl -s "$URL/")"
+            if [ "$ENV" = "pilot" ]; then
+              echo "$robots" | grep -q 'Disallow: /' || { echo "FAIL: pilot robots.txt not disallow-all"; exit 1; }
+              ! echo "$home" | grep -qi 'googletagmanager' || { echo "FAIL: GA tag on pilot"; exit 1; }
+            else
+              ! echo "$robots" | grep -qx 'Disallow: /' || { echo "FAIL: production robots.txt blocks indexing on $URL"; exit 1; }
+              echo "$home" | grep -qi 'googletagmanager' || { echo "FAIL: GA tag missing on $URL"; exit 1; }
+              ! echo "$home" | grep -qiE '<meta[^>]*noindex' || { echo "FAIL: noindex on production $URL"; exit 1; }
+              curl -sf "$URL/sitemap.xml" | grep -q '<loc>' || { echo "FAIL: sitemap missing on $URL"; exit 1; }
+            fi
+            echo "Verified $URL"
+          done
