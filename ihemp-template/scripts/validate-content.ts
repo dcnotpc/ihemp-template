@@ -108,6 +108,25 @@ async function run(): Promise<void> {
     totalFailures += failures.length;
   }
 
+  // IH-STATE-005: a slug must be published in exactly one directory. The site's
+  // precedence (shared < state < content/blog) is only a defensive fallback; the
+  // publishing pipeline refuses ambiguous slugs, so CI refuses them too.
+  const slugDirs = new Map<string, string[]>();
+  for (const dir of CONTENT_DIRS) {
+    for (const f of fs.readdirSync(dir)) {
+      const ext = SUPPORTED_EXTENSIONS.find((e) => f.endsWith(e));
+      if (!ext) continue;
+      const slug = f.slice(0, -ext.length);
+      slugDirs.set(slug, [...(slugDirs.get(slug) ?? []), path.join(dir, f)]);
+    }
+  }
+  for (const [slug, files] of slugDirs) {
+    if (files.length > 1) {
+      allFailures.push({ file: files[0], errors: [`Ambiguous slug "${slug}": published in ${files.length} directories (${files.map((f) => path.relative(process.cwd(), f)).join(", ")}). Keep exactly one.`] });
+      totalFailures++;
+    }
+  }
+
   if (totalFiles === 0) {
     console.error("❌ No posts found in any content directory — refusing a vacuous pass.\n");
     process.exit(1);

@@ -108,7 +108,30 @@ jobs:
           fm_yaml = yaml.dump(fm, default_flow_style=False, allow_unicode=True, sort_keys=False)
           mdx = f"---\n{fm_yaml}---\n{payload['body']}\n"
 
-          path = f"ihemp-template/content/blog/{slug}.mdx"
+          # IH-STATE-005: same rules as ihemp-ops template-content-paths.mjs.
+          # Published dirs: content/blog (pipeline), content/shared/blog, content/<state>/blog.
+          # Existing slug -> update IN PLACE (only if attributed to this deliverable);
+          # slug in more than one dir -> ambiguous, refuse; otherwise content/blog.
+          import glob, os
+          if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
+              raise ValueError(f"Invalid slug {slug!r}")
+          app = "ihemp-template"
+          dirs = ["content/blog", "content/shared/blog"] + sorted(
+              f"content/{d}/blog" for d in os.listdir(f"{app}/content")
+              if re.fullmatch(r"[a-z]+", d) and d not in ("blog", "shared", "drafts")
+              and os.path.isdir(f"{app}/content/{d}") and not os.path.islink(f"{app}/content/{d}"))
+          copies = [f"{app}/{d}/{slug}.mdx" for d in dirs if os.path.isfile(f"{app}/{d}/{slug}.mdx")]
+          if len(copies) > 1:
+              raise SystemExit(f"Ambiguous slug {slug!r}: published in {copies}. Resolve manually; nothing written.")
+          if copies:
+              existing = open(copies[0]).read()
+              ids = {m.lower() for m in re.findall(r"\bdeliverable[ :]([0-9a-fA-F-]{36})\b", existing)}
+              if not deliverable_id or ids != {deliverable_id.lower()}:
+                  raise SystemExit(f"Refusing to overwrite {copies[0]}: not attributed to deliverable {deliverable_id or '(none)'}")
+              path = copies[0]
+          else:
+              path = f"{app}/content/blog/{slug}.mdx"
+          os.makedirs(os.path.dirname(path), exist_ok=True)
           with open(path, "w") as f:
               f.write(mdx)
           print(f"Wrote {path}")

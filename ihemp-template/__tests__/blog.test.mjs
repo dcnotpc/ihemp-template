@@ -256,9 +256,19 @@ describe('real blog content', () => {
     }
   });
 
-  // Note: the same slug in two dirs is allowed by design (precedence
-  // shared < state < content/blog): the ihemp-ops pipeline updates an
-  // existing article by writing content/blog/<slug>.mdx.
+  // IH-STATE-005: the ihemp-ops pipeline updates articles IN PLACE and refuses
+  // ambiguous slugs, so a slug may be published in only one directory.
+  test('no slug is published in two content directories', () => {
+    const seen = new Map();
+    for (const f of files) {
+      const slug = path.basename(f).replace(/\.mdx?$/, '');
+      if (seen.has(slug)) {
+        assert.fail(`Slug "${slug}" in two directories: ${path.relative(ROOT, seen.get(slug))} and ${path.relative(ROOT, f)}`);
+      }
+      seen.set(slug, f);
+    }
+  });
+
 
   test('no published post is left in content/drafts', () => {
     const drafts = path.join(contentRoot, 'drafts');
