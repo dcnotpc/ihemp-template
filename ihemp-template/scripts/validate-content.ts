@@ -25,9 +25,21 @@ import { validateFrontmatter, validateMdxCompile } from "../src/lib/content-vali
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
-const CONTENT_DIRS = [
-  path.resolve(process.cwd(), "content/blog"),
-];
+// Every directory the site loads posts from (see src/lib/blog.ts):
+//   content/blog/ (ihemp-ops pipeline), content/shared/blog/, content/<state>/blog/
+// content/drafts/ is staging and never loaded, so it is not validated here.
+function contentDirs(): string[] {
+  const root = path.resolve(process.cwd(), "content");
+  const dirs = [path.join(root, "blog"), path.join(root, "shared", "blog")];
+  if (fs.existsSync(root)) {
+    for (const entry of fs.readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!entry.isDirectory() || ["blog", "shared", "drafts"].includes(entry.name)) continue;
+      dirs.push(path.join(root, entry.name, "blog"));
+    }
+  }
+  return dirs.filter((d) => fs.existsSync(d));
+}
+const CONTENT_DIRS = contentDirs();
 
 const SUPPORTED_EXTENSIONS = [".md", ".mdx"];
 
@@ -94,6 +106,11 @@ async function run(): Promise<void> {
     const failures = await scanDir(dir);
     allFailures.push(...failures);
     totalFailures += failures.length;
+  }
+
+  if (totalFiles === 0) {
+    console.error("❌ No posts found in any content directory — refusing a vacuous pass.\n");
+    process.exit(1);
   }
 
   if (allFailures.length === 0) {

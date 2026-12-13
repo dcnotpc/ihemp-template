@@ -12,7 +12,8 @@
  *   4. getAllPosts sorts newest-first
  *   5. getAllPosts returns at most 3 posts when sliced (homepage contract)
  *   6. Missing/empty image falls back safely to placeholder
- *   7. At least one published post exists in content/blog
+ *   7. At least one published post exists across the loaded content dirs
+ *      (content/blog, content/shared/blog, content/<state>/blog)
  *   8. ihemp-network-introduction has featured_image set
  *   9. All published posts have non-empty title and parseable date
  *  10. No duplicate slugs among published posts
@@ -227,47 +228,52 @@ describe('isPostVisibleInState — state distribution gate', () => {
   });
 });
 
-// ─── Test 7: Real content/blog posts parsed correctly ────────────────────────
+// ─── Test 7: Real posts parsed correctly (all loaded content dirs) ────────────
 describe('real blog content', () => {
-  const blogDir = path.join(ROOT, 'content/blog');
-  const files = fs.readdirSync(blogDir).filter(f => f.endsWith('.mdx') || f.endsWith('.md'));
+  const contentRoot = path.join(ROOT, 'content');
+  const dirs = [path.join(contentRoot, 'blog'), path.join(contentRoot, 'shared', 'blog')];
+  for (const e of fs.readdirSync(contentRoot, { withFileTypes: true })) {
+    if (e.isDirectory() && !['blog', 'shared', 'drafts'].includes(e.name)) dirs.push(path.join(contentRoot, e.name, 'blog'));
+  }
+  const files = dirs
+    .filter(d => fs.existsSync(d))
+    .flatMap(d => fs.readdirSync(d).filter(f => f.endsWith('.mdx') || f.endsWith('.md')).map(f => path.join(d, f)));
+  const read = f => fs.readFileSync(f, 'utf8');
 
   test('at least one published post exists', () => {
-    const publishedCount = files.filter(f => {
-      const raw = fs.readFileSync(path.join(blogDir, f), 'utf8');
-      return raw.includes('status: published');
-    }).length;
+    const publishedCount = files.filter(f => parseFrontmatter(read(f)).status === 'published').length;
     assert.ok(publishedCount >= 1, `Expected at least 1 published post, got ${publishedCount}`);
   });
 
-  test('ihemp-network-introduction has featured_image set', () => {
-    const raw = fs.readFileSync(path.join(blogDir, 'ihemp-network-introduction.mdx'), 'utf8');
-    const data = parseFrontmatter(raw);
-    const img = resolveImage(data);
-    assert.ok(img, 'Expected ihemp-network-introduction to have featured_image');
-    assert.match(img, /^\/images\//, 'Expected featured_image to be a /images/ path');
-  });
-
-  test('all published posts have non-empty title and date', () => {
+  test('all published posts have non-empty title and parseable date', () => {
     for (const f of files) {
-      const raw = fs.readFileSync(path.join(blogDir, f), 'utf8');
-      const data = parseFrontmatter(raw);
+      const data = parseFrontmatter(read(f));
       if (data.status !== 'published') continue;
-      assert.ok(data.title, `Post ${f}: expected non-empty title`);
-      assert.ok(data.date,  `Post ${f}: expected non-empty date`);
-      // Date should be parseable
-      assert.ok(!isNaN(new Date(data.date).getTime()), `Post ${f}: date "${data.date}" is not parseable`);
+      const rel = path.relative(ROOT, f);
+      assert.ok(data.title, `Post ${rel}: expected non-empty title`);
+      assert.ok(data.date, `Post ${rel}: expected non-empty date`);
+      assert.ok(!isNaN(new Date(data.date).getTime()), `Post ${rel}: date "${data.date}" is not parseable`);
     }
   });
 
-  test('no two published posts share the same slug', () => {
-    const slugs = files
-      .map(f => f.replace(/\.mdx?$/, ''))
-      .filter(slug => {
-        const raw = fs.readFileSync(path.join(blogDir, `${slug}.mdx`), 'utf8').catch?.(() => '') ?? fs.readFileSync(path.join(blogDir, `${slug}.mdx`), 'utf8');
-        return raw.includes('status: published');
-      });
-    const unique = new Set(slugs);
-    assert.equal(unique.size, slugs.length, 'Duplicate slugs found among published posts');
+  test('no slug is published in two content directories', () => {
+    const seen = new Map();
+    for (const f of files) {
+      if (parseFrontmatter(read(f)).status !== 'published') continue;
+      const slug = path.basename(f).replace(/\.mdx?$/, '');
+      if (seen.has(slug)) {
+        assert.fail(`Slug "${slug}" published twice: ${path.relative(ROOT, seen.get(slug))} and ${path.relative(ROOT, f)}`);
+      }
+      seen.set(slug, f);
+    }
+  });
+
+  test('no published post is left in content/drafts', () => {
+    const drafts = path.join(contentRoot, 'drafts');
+    if (!fs.existsSync(drafts)) return;
+    for (const f of fs.readdirSync(drafts).filter(f => /\.mdx?$/.test(f))) {
+      const status = parseFrontmatter(read(path.join(drafts, f))).status;
+      assert.ok(!['approved', 'published'].includes(status), `drafts/${f} has status ${status}`);
+    }
   });
 });

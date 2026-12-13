@@ -25,7 +25,8 @@ function getPostsDirectories(): string[] {
   return dirs;
 }
 
-// Legacy fallback: pre-reorg single directory (keeps dev branches working)
+// Pipeline directory: the ihemp-ops publishing pipeline writes here (see
+// getPostDirectories). Not legacy: required for live publishing.
 const legacyPostsDirectory = path.join(process.cwd(), "content/blog");
 
 // ─── Environment-aware visibility ─────────────────────────────────────────────
@@ -131,12 +132,13 @@ export function deriveExcerptFromBody(body: string, maxLength = 160): string {
 // ─── Internal helpers ─────────────────────────────────────────────────────────
 
 function getPostDirectories(): string[] {
-  const dirs = getPostsDirectories();
-  // Legacy fallback for pre-reorg trees (dev branches without the reorg)
-  if (!fs.existsSync(dirs[0]) && fs.existsSync(legacyPostsDirectory)) {
-    return [legacyPostsDirectory];
-  }
-  return dirs;
+  // Load order = precedence (later wins on slug collision):
+  //   shared  <  state  <  content/blog
+  // content/blog/ is where the live ihemp-ops publishing pipeline
+  // (publish-content.yml, run-publish-tasks, unpublish-lifecycle) writes and
+  // deletes articles, so it must ALWAYS be loaded, not only as a fallback.
+  // Visibility per state is still enforced by the `states` frontmatter.
+  return [...getPostsDirectories(), legacyPostsDirectory];
 }
 
 /**
@@ -145,7 +147,7 @@ function getPostDirectories(): string[] {
  */
 function collectPostFiles(): Map<string, string> {
   const slugMap = new Map<string, string>();
-  // shared first, state second → state overwrites shared on collision
+  // shared, then state, then content/blog → later overwrites earlier
   for (const dir of getPostDirectories()) {
     if (!fs.existsSync(dir)) continue;
     const files = fs.readdirSync(dir).filter((f) =>
