@@ -194,8 +194,9 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           # untrusted text passed via env, never interpolated into the script
+          # wrangler pinned to the version used in the Task 4 pilot
           DEPLOY_MSG: ${{ inputs.message || github.event.head_commit.message || 'push' }}
-        run: npx wrangler deploy --config "wrangler.${ENV}.toml" --message "${DEPLOY_MSG:0:100}"
+        run: npx --yes wrangler@4.168.0 deploy --config "wrangler.${ENV}.toml" --message "${DEPLOY_MSG:0:100}"
 
       - name: Verify deployment
         env:
