@@ -11,9 +11,12 @@
 #   WORKERS_DEV_URL     optional override (tests); skips the API lookup
 #   CUSTOM_URL          optional override of https://<domain> (tests)
 #   MARKER_TRIES, MARKER_WAIT   retry budget while the edge propagates (default 6 x 10 s)
+#   CONFIRM_PASSES, CONFIRM_WAIT  after the first match, require this many consecutive matches
+#                 spaced CONFIRM_WAIT s apart (default 3 x 20 s). Seen 2026-12-14: right after a
+#                 pilot deploy one edge location still served the previous version.
 set -euo pipefail
 : "${STATE:?}" "${ENV:?}" "${EXPECT_SHA:?}" "${EXPECT_RUN:?}" "${GA_ID:=}"
-: "${REGISTRY:=deploy/states.json}" "${MARKER_TRIES:=6}" "${MARKER_WAIT:=10}"
+: "${REGISTRY:=deploy/states.json}" "${MARKER_TRIES:=6}" "${MARKER_WAIT:=10}" "${CONFIRM_PASSES:=3}" "${CONFIRM_WAIT:=20}"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
@@ -68,6 +71,12 @@ for URL in "${URLS[@]}"; do
     [ "$i" -lt "$MARKER_TRIES" ] && sleep "$MARKER_WAIT"
   done
   [ "$ok" = 1 ] || fail "$URL does not serve this build (HTTP $code; marker $(head -c 200 "$TMP/marker.body" 2>/dev/null))"
+  for i in $(seq 2 "$CONFIRM_PASSES"); do
+    sleep "$CONFIRM_WAIT"
+    code="$(get "$URL/ihemp-build.json?v=$EXPECT_RUN-$i" marker)"
+    [ "$code" = "200" ] && jq -e --arg r "$EXPECT_RUN" --arg c "$EXPECT_SHA" '.run == $r and .sha == $c' "$TMP/marker.body" >/dev/null 2>&1 \
+      || fail "$URL served this build, then not on confirmation $i (HTTP $code): propagation not settled"
+  done
 
   # 2. Home, robots, sitemap, 404
   [ "$(get "$URL/" home)" = "200" ] || fail "home not 200 on $URL"

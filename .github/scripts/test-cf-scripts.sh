@@ -93,7 +93,7 @@ verify() { # verify <pass|fail> <desc> <site> <env> [registry] [custom-site]
   local want="$1" desc="$2" site="$3" e="$4" reg="${5:-$REG}" custom="${6:-}"
   local extra=(); [ -n "$custom" ] && extra=(CUSTOM_URL="http://127.0.0.1:$PORT/$custom")
   if env -i PATH="$PATH" STATE=ohio ENV="$e" EXPECT_SHA=$SHA EXPECT_RUN=$RUN GA_ID=G-44PZCDXHG4 REGISTRY="$reg" \
-       MARKER_TRIES=1 MARKER_WAIT=0 WORKERS_DEV_URL="http://127.0.0.1:$PORT/$site" "${extra[@]}" bash "$V" >/dev/null 2>&1; then got=pass; else got=fail; fi
+       MARKER_TRIES=1 MARKER_WAIT=0 CONFIRM_PASSES=2 CONFIRM_WAIT=0 WORKERS_DEV_URL="http://127.0.0.1:$PORT/$site" "${extra[@]}" bash "$V" >/dev/null 2>&1; then got=pass; else got=fail; fi
   [ "$got" = "$want" ] && ok || bad "verify: $desc (wanted $want, got $got)"
 }
 verify pass "current production build"           good production
