@@ -29,15 +29,12 @@ KNOWN="$(jq -r '.states | keys[]' "$REGISTRY")" || die "registry $REGISTRY is no
 # parse_list <label> <value> [noall]: prints sorted unique slugs, or exits on any bad token.
 # Whitespace is trimmed around tokens only ("ohio, texas" is fine; "o hio" is rejected, re-review).
 parse_list() {
-  local label="$1" raw t out="" IFS_SAVE="$IFS"
-  IFS=','; read -r -a toks <<<"$2"; IFS="$IFS_SAVE"
-  for t in "${toks[@]}"; do
-    t="${t#"${t%%[![:space:]]*}"}"; t="${t%"${t##*[![:space:]]}"}"
-    [[ "$t" =~ [[:space:]] ]] && die "$label is malformed: '$2' (space inside a state name)"
-    out="${out:+$out,}$t"
-  done
-  raw="$out"
-  [ -z "${raw//,/}" ] && { [ -z "$raw" ] && return 0; die "$label is malformed: '$2'"; }
+  local label="$1" raw="$2"
+  # round 2: one line only; whitespace allowed only around commas and at the ends;
+  # no empty tokens, no leading or trailing comma ("o hio", ",ohio", "ohio," are all rejected)
+  [[ "$raw" == *$'\n'* || "$raw" == *$'\r'* ]] && die "$label is malformed: contains a line break"
+  raw="$(sed -E 's/[ \t]*,[ \t]*/,/g; s/^[ \t]+//; s/[ \t]+$//' <<<"$raw")"
+  [ -z "$raw" ] && return 0
   if [ "$raw" = "all" ]; then
     [ "${3:-}" = "noall" ] && die "$label may not be 'all'; list the states explicitly"
     echo "$KNOWN"; return 0
@@ -82,6 +79,15 @@ case "$env" in
         [ "$(jq -r --arg s "$s" '.states[$s].productionEligible' "$REGISTRY")" = "true" ] \
           || die "'$s' is not productionEligible in $REGISTRY ($(jq -r --arg s "$s" '.states[$s].hold // "no reason recorded"' "$REGISTRY"))"
       done
+      # M1 (round 2): a push to main deploys only states already cut over (registry phase
+      # "cloudflare"), so its custom domain is always verified. Pre-cutover production deploys
+      # are dispatched by hand.
+      if [ "$EVENT" = "push" ]; then
+        for s in $states; do
+          [ "$(jq -r --arg s "$s" '.states[$s].phase' "$REGISTRY")" = "cloudflare" ] \
+            || die "CUTOVER_STATES lists '$s' but its registry phase is not 'cloudflare'; update deploy/states.json in the cutover change"
+        done
+      fi
       [[ "$ga" =~ ^G-[A-Z0-9]{4,}$ ]] || die "NEXT_PUBLIC_GA_ID is unset or malformed; refusing a production build without analytics"
     fi
     ;;

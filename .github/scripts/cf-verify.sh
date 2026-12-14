@@ -74,7 +74,8 @@ for URL in "${URLS[@]}"; do
   for i in $(seq 2 "$CONFIRM_PASSES"); do
     sleep "$CONFIRM_WAIT"
     code="$(get "$URL/ihemp-build.json?v=$EXPECT_RUN-$i" marker)"
-    [ "$code" = "200" ] && jq -e --arg r "$EXPECT_RUN" --arg c "$EXPECT_SHA" '.run == $r and .sha == $c' "$TMP/marker.body" >/dev/null 2>&1 \
+    [ "$code" = "200" ] && jq -e --arg s "$STATE" --arg c "$EXPECT_SHA" --arg r "$EXPECT_RUN" --arg e "$ENV" \
+         '.state == $s and .sha == $c and .run == $r and .env == $e' "$TMP/marker.body" >/dev/null 2>&1 \
       || fail "$URL served this build, then not on confirmation $i (HTTP $code): propagation not settled"
   done
 
@@ -87,6 +88,7 @@ for URL in "${URLS[@]}"; do
 
   if [ "$ENV" = "pilot" ]; then
     robots_disallow_all || fail "pilot robots.txt is not disallow-all on $URL"
+    noindex || fail "pilot home page is not noindex on $URL"
     ! grep -qi 'googletagmanager' "$TMP/home.body" || fail "GA tag on pilot $URL"
   else
     ! robots_disallow_all || fail "production robots.txt blocks indexing on $URL"
@@ -95,10 +97,11 @@ for URL in "${URLS[@]}"; do
     [ -n "$GA_ID" ] && grep -qF "$GA_ID" "$TMP/home.body" || fail "GA id $GA_ID missing on $URL"
     grep -qiE "<link[^>]*rel=\"canonical\"[^>]*href=\"https://$DOMAIN/?\"" "$TMP/home.body" || fail "home canonical is not https://$DOMAIN on $URL"
     [ "$(get "$URL/sitemap.xml" sitemap)" = "200" ] || fail "sitemap.xml not 200 on $URL"
-    grep -qF "<loc>https://$DOMAIN/" "$TMP/sitemap.body" || grep -qxF "<loc>https://$DOMAIN</loc>" <(grep -oE '<loc>[^<]*</loc>' "$TMP/sitemap.body") \
-      || fail "sitemap does not list https://$DOMAIN URLs on $URL"
-    # every <loc> must be on exactly this host (re-review: no mixed or longer hosts)
-    bad="$(grep -oE '<loc>[^<]*</loc>' "$TMP/sitemap.body" | grep -vE "^<loc>https://${DOMAIN//./\\.}(/[^<]*)?</loc>$" | head -1 || true)"
+    # round 2: locations may span lines; strip whitespace (URLs contain none) before extracting
+    tr -d ' \t\r\n' < "$TMP/sitemap.body" | grep -oE '<loc>[^<]*</loc>' > "$TMP/locs" || true
+    [ -s "$TMP/locs" ] || fail "sitemap lists no URLs on $URL"
+    # every <loc> must be on exactly this host (no mixed or longer hosts)
+    bad="$(grep -vE "^<loc>https://${DOMAIN//./\\.}(/[^<]*)?</loc>$" "$TMP/locs" | head -1 || true)"
     [ -z "$bad" ] || fail "sitemap lists a URL on another host: $bad"
   fi
   echo "Verified $URL ($STATE $ENV ${EXPECT_SHA:0:7} run $EXPECT_RUN)"

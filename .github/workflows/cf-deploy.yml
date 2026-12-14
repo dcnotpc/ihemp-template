@@ -192,7 +192,7 @@ jobs:
           if [ "$head" = "$GITHUB_SHA" ]; then echo "main unchanged"; exit 0; fi
           if git diff --quiet "$GITHUB_SHA" "$head" -- ihemp-template/content ihemp-template/src ihemp-template/public \
                ihemp-template/next.config.ts ihemp-template/package.json ihemp-template/package-lock.json \
-               .github/workflows/cf-deploy.yml .github/scripts deploy/states.json; then
+               .github/workflows/cf-deploy.yml ':(glob).github/scripts/cf-*.sh' deploy/states.json; then
             echo "main is now ${head:0:7} but changes no deployable files; this build is current."
             exit 0
           fi

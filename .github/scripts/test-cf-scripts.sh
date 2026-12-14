@@ -19,13 +19,14 @@ resolve() {
   RESULT="$(cat "$out")"; rm -f "$out"
 }
 MAIN=refs/heads/main; GA=G-44PZCDXHG4
+CUTREG="$(mktemp)"; jq '.states.ohio.phase="cloudflare"' "$REG" > "$CUTREG"   # Ohio after its DNS cutover
 resolve pass "empty CUTOVER push to main skips"   EVENT=push REF=$MAIN PRODUCTION_ALLOWED_STATES=ohio GA_ID=$GA
 grep -q 'skip=1' <<<"$RESULT" && grep -q 'states=\[\]' <<<"$RESULT" && ok || bad "empty cutover must output skip=1 states=[]"
 resolve pass "pilot branch push = pilot ohio"     EVENT=push REF=refs/heads/task4-cf-pilot
 grep -q 'env=pilot' <<<"$RESULT" && grep -q 'states=\["ohio"\]' <<<"$RESULT" && ok || bad "pilot branch output"
 resolve pass "production ohio dispatch from main" EVENT=workflow_dispatch REF=$MAIN IN_ENV=production IN_STATES=ohio PRODUCTION_ALLOWED_STATES=ohio GA_ID=$GA
 grep -q 'ga=G-44PZCDXHG4' <<<"$RESULT" && grep -q 'preview=0' <<<"$RESULT" && ok || bad "production outputs"
-resolve pass "cutover ohio on push to main"       EVENT=push REF=$MAIN CUTOVER_STATES=ohio PRODUCTION_ALLOWED_STATES=ohio GA_ID=$GA
+resolve pass "cutover ohio on push to main"       EVENT=push REF=$MAIN CUTOVER_STATES=ohio PRODUCTION_ALLOWED_STATES=ohio GA_ID=$GA REGISTRY=$CUTREG
 resolve pass "pilot dispatch from a topic branch" EVENT=workflow_dispatch REF=refs/heads/task5-ohio-prod IN_ENV=pilot IN_STATES="ohio, texas"
 grep -q 'states=\["ohio","texas"\]' <<<"$RESULT" && ok || bad "whitespace-tolerant list"
 resolve fail "production dispatch from topic ref" EVENT=workflow_dispatch REF=refs/heads/task5-ohio-prod IN_ENV=production IN_STATES=ohio PRODUCTION_ALLOWED_STATES=ohio GA_ID=$GA
@@ -59,6 +60,12 @@ resolve fail "space inside a name ('o hio')"      EVENT=workflow_dispatch REF=$M
 resolve fail "'a ll' is not all"                  EVENT=workflow_dispatch REF=$MAIN IN_ENV=pilot IN_STATES='a ll'
 resolve pass "spaces around tokens are trimmed"   EVENT=workflow_dispatch REF=$MAIN IN_ENV=pilot IN_STATES=' ohio , michigan '
 resolve fail "empty token rejected"               EVENT=workflow_dispatch REF=$MAIN IN_ENV=pilot IN_STATES='ohio,,texas'
+resolve fail "leading comma rejected"             EVENT=workflow_dispatch REF=$MAIN IN_ENV=production IN_STATES=',ohio' PRODUCTION_ALLOWED_STATES=ohio GA_ID=$GA
+resolve fail "trailing comma rejected"            EVENT=workflow_dispatch REF=$MAIN IN_ENV=production IN_STATES='ohio,' PRODUCTION_ALLOWED_STATES=ohio GA_ID=$GA
+resolve fail "line break rejected"                EVENT=workflow_dispatch REF=$MAIN IN_ENV=production IN_STATES=$'ohio\nbad' PRODUCTION_ALLOWED_STATES=ohio GA_ID=$GA
+resolve fail "allowlist with line break rejected" EVENT=workflow_dispatch REF=$MAIN IN_ENV=production IN_STATES=ohio PRODUCTION_ALLOWED_STATES=$'ohio\ntexas' GA_ID=$GA
+resolve fail "M1: cutover push of a vercel-phase state refused" EVENT=push REF=$MAIN CUTOVER_STATES=ohio PRODUCTION_ALLOWED_STATES=ohio GA_ID=$GA
+resolve pass "M1: hand dispatch before cutover allowed"          EVENT=workflow_dispatch REF=$MAIN IN_ENV=production IN_STATES=ohio PRODUCTION_ALLOWED_STATES=ohio GA_ID=$GA
 resolve fail "allowlist 'all' refused"            EVENT=workflow_dispatch REF=$MAIN IN_ENV=production IN_STATES=ohio PRODUCTION_ALLOWED_STATES=all GA_ID=$GA
 resolve pass "allowlist with spaces trimmed"      EVENT=workflow_dispatch REF=$MAIN IN_ENV=production IN_STATES=ohio PRODUCTION_ALLOWED_STATES=' ohio ' GA_ID=$GA
 
@@ -79,6 +86,7 @@ mksite() { # mksite <dir> <state> <sha> <run> <env> <variant>
     local ga='<script src="https://www.googletagmanager.com/gtag/js?id=G-44PZCDXHG4"></script>'; [ "$6" = noga ] && ga=""
     echo "<html><head><link rel=\"canonical\" href=\"$canon\"/>$ga</head></html>" > "$d/index.html"
     echo "<urlset><url><loc>https://$dom/</loc></url></urlset>" > "$d/sitemap.xml"
+    [ "$6" = multimap ] && printf '<urlset><url><loc>\n  https://%s/a\n</loc></url><url><loc>\n https://%s.evil.example/x\n</loc></url></urlset>\n' "$dom" "$dom" > "$d/sitemap.xml"
     [ "$6" = mixedmap ] && echo "<urlset><url><loc>https://$dom/</loc></url><url><loc>https://$dom.evil.example/x</loc></url></urlset>" > "$d/sitemap.xml"
   fi
 }
@@ -93,6 +101,8 @@ mksite blockrob  ohio  $SHA $RUN production blockrobots
 mksite badcanon  ohio  $SHA $RUN production badcanon
 mksite noga      ohio  $SHA $RUN production noga
 mksite mixedmap  ohio  $SHA $RUN production mixedmap
+mksite multimap  ohio  $SHA $RUN production multimap
+mksite pilotidx  ohio  $SHA $RUN pilot ok; echo '<html><head></head></html>' > "$W/pilotidx/index.html"
 mksite pilot     ohio  $SHA $RUN pilot ok
 mksite pilotprod ohio  $SHA $RUN pilot ok; mksite pilotprod ohio $SHA $RUN production ok  # production build on pilot env marker mismatch below
 (cd "$W" && exec python3 -m http.server "$PORT" --bind 127.0.0.1 >/dev/null 2>&1) & SRV=$!
@@ -115,6 +125,8 @@ verify fail "robots disallow-all in production"  blockrob production
 verify fail "canonical on wrong host"            badcanon production
 verify fail "GA missing"                         noga production
 verify fail "sitemap lists a longer/mixed host"  mixedmap production
+verify fail "multi-line sitemap with another host" multimap production
+verify fail "pilot home without noindex"         pilotidx pilot
 verify pass "pilot build"                        pilot pilot
 verify fail "production build verified as pilot" good pilot
 verify fail "pilot verified as production"       pilot production
