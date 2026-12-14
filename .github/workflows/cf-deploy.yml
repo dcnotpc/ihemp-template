@@ -141,6 +141,9 @@ jobs:
       - name: Tests
         run: npm test --if-present
 
+      - name: Validate content (same check main requires; review M2)
+        run: npm run validate
+
       - name: Build static export
         env:
           NEXT_PUBLIC_STATE: ${{ matrix.state }}
