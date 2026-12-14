@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Verify one deployed state (IH-STATE review H1/H2/M1). Fails unless every URL
+# serves THIS run's build: the build marker /ihemp-build.json must match the
+# expected state, commit and run, so stale Vercel content, a previous Worker
+# version or another state's build all fail.
+#
+# Environment:
+#   STATE, ENV (pilot|production), EXPECT_SHA, EXPECT_RUN, GA_ID (production)
+#   REGISTRY            deploy/states.json
+#   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID   for the workers.dev lookup
+#   WORKERS_DEV_URL     optional override (tests); skips the API lookup
+#   CUSTOM_URL          optional override of https://<domain> (tests)
+#   MARKER_TRIES, MARKER_WAIT   retry budget while the edge propagates (default 6 x 10 s)
+set -euo pipefail
+: "${STATE:?}" "${ENV:?}" "${EXPECT_SHA:?}" "${EXPECT_RUN:?}" "${GA_ID:=}"
+: "${REGISTRY:=deploy/states.json}" "${MARKER_TRIES:=6}" "${MARKER_WAIT:=10}"
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+
+entry="$(jq -c --arg s "$STATE" '.states[$s] // empty' "$REGISTRY")"
+[ -n "$entry" ] || fail "state '$STATE' not in $REGISTRY"
+DOMAIN="$(jq -r .domain <<<"$entry")"
+WORKER="$(jq -r .worker <<<"$entry")"
+PHASE="$(jq -r .phase <<<"$entry")"
+[ "$ENV" = "pilot" ] && WORKER="${WORKER}-pilot"
+
+# GET <url> <name>: writes $TMP/<name>.{body,hdr}; prints the status code
+get() {
+  curl -sS --max-time 20 -o "$TMP/$2.body" -D "$TMP/$2.hdr" -w '%{http_code}' "$1" || echo 000
+}
+
+cf_api() {
+  curl -sS --max-time 20 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+    "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$1"
+}
+
+URLS=()
+if [ -n "${WORKERS_DEV_URL:-}" ]; then
+  URLS+=("$WORKERS_DEV_URL")
+else
+  : "${CLOUDFLARE_API_TOKEN:?}" "${CLOUDFLARE_ACCOUNT_ID:?}"
+  acct="$(cf_api workers/subdomain)"
+  [ "$(jq -r .success <<<"$acct")" = "true" ] || fail "account workers.dev subdomain lookup failed: $(jq -c .errors <<<"$acct")"
+  SUB="$(jq -r '.result.subdomain // empty' <<<"$acct")"
+  [ -n "$SUB" ] || fail "account has no workers.dev subdomain"
+  scr="$(cf_api "workers/scripts/$WORKER/subdomain")"
+  [ "$(jq -r .success <<<"$scr")" = "true" ] || fail "workers.dev status lookup failed for $WORKER: $(jq -c .errors <<<"$scr")"
+  if [ "$(jq -r .result.enabled <<<"$scr")" = "true" ]; then
+    URLS+=("https://${WORKER}.${SUB}.workers.dev")
+  elif [ "$ENV" = "pilot" ] || [ "$PHASE" != "cloudflare" ]; then
+    fail "$WORKER has workers.dev disabled and no custom domain to verify"
+  fi
+fi
+if [ "$ENV" = "production" ] && [ "$PHASE" = "cloudflare" ]; then
+  URLS+=("${CUSTOM_URL:-https://$DOMAIN}")
+fi
+
+for URL in "${URLS[@]}"; do
+  # 1. Exact build marker (retry while the new version propagates)
+  ok=0
+  for i in $(seq 1 "$MARKER_TRIES"); do
+    code="$(get "$URL/ihemp-build.json?v=$EXPECT_RUN" marker)"
+    if [ "$code" = "200" ] && jq -e --arg s "$STATE" --arg c "$EXPECT_SHA" --arg r "$EXPECT_RUN" --arg e "$ENV" \
+         '.state == $s and .sha == $c and .run == $r and .env == $e' "$TMP/marker.body" >/dev/null 2>&1; then
+      ok=1; break
+    fi
+    [ "$i" -lt "$MARKER_TRIES" ] && sleep "$MARKER_WAIT"
+  done
+  [ "$ok" = 1 ] || fail "$URL does not serve this build (HTTP $code; marker $(head -c 200 "$TMP/marker.body" 2>/dev/null))"
+
+  # 2. Home, robots, sitemap, 404
+  [ "$(get "$URL/" home)" = "200" ] || fail "home not 200 on $URL"
+  [ "$(get "$URL/robots.txt" robots)" = "200" ] || fail "robots.txt not 200 on $URL"
+  [ "$(get "$URL/__ihemp-missing-$EXPECT_RUN" missing)" = "404" ] || fail "missing page does not return 404 on $URL"
+  robots_disallow_all() { tr -d '\r' < "$TMP/robots.body" | grep -qiE '^[[:space:]]*Disallow:[[:space:]]*/[[:space:]]*$'; }
+  noindex() { grep -qiE '<meta[^>]*name="robots"[^>]*noindex' "$TMP/home.body" || grep -qiE '^x-robots-tag:.*noindex' "$TMP/home.hdr"; }
+
+  if [ "$ENV" = "pilot" ]; then
+    robots_disallow_all || fail "pilot robots.txt is not disallow-all on $URL"
+    ! grep -qi 'googletagmanager' "$TMP/home.body" || fail "GA tag on pilot $URL"
+  else
+    ! robots_disallow_all || fail "production robots.txt blocks indexing on $URL"
+    tr -d '\r' < "$TMP/robots.body" | grep -qx "Sitemap: https://$DOMAIN/sitemap.xml" || fail "robots.txt sitemap line is not https://$DOMAIN/sitemap.xml on $URL"
+    ! noindex || fail "noindex on production $URL"
+    [ -n "$GA_ID" ] && grep -qF "$GA_ID" "$TMP/home.body" || fail "GA id $GA_ID missing on $URL"
+    grep -qiE "<link[^>]*rel=\"canonical\"[^>]*href=\"https://$DOMAIN/?\"" "$TMP/home.body" || fail "home canonical is not https://$DOMAIN on $URL"
+    [ "$(get "$URL/sitemap.xml" sitemap)" = "200" ] || fail "sitemap.xml not 200 on $URL"
+    grep -qF "<loc>https://$DOMAIN" "$TMP/sitemap.body" || fail "sitemap does not list https://$DOMAIN URLs on $URL"
+  fi
+  echo "Verified $URL ($STATE $ENV ${EXPECT_SHA:0:7} run $EXPECT_RUN)"
+done
