@@ -35,7 +35,14 @@ resolve fail "production ohio+texas"              EVENT=workflow_dispatch REF=$M
 resolve fail "production all"                     EVENT=workflow_dispatch REF=$MAIN IN_ENV=production IN_STATES=all PRODUCTION_ALLOWED_STATES=ohio GA_ID=$GA
 resolve fail "missing allowlist (no default)"     EVENT=workflow_dispatch REF=$MAIN IN_ENV=production IN_STATES=ohio GA_ID=$GA
 resolve fail "cutover without allowlist"          EVENT=push REF=$MAIN CUTOVER_STATES=ohio GA_ID=$GA
-resolve fail "michigan held even if allowed"      EVENT=workflow_dispatch REF=$MAIN IN_ENV=production IN_STATES=michigan PRODUCTION_ALLOWED_STATES=ohio,michigan GA_ID=$GA
+resolve fail "ihempmi.com (michigan) not in the Ohio-only allowlist" EVENT=workflow_dispatch REF=$MAIN IN_ENV=production IN_STATES=michigan PRODUCTION_ALLOWED_STATES=ohio GA_ID=$GA
+resolve pass "ihempmi.com pilot allowed"          EVENT=workflow_dispatch REF=$MAIN IN_ENV=pilot IN_STATES=michigan
+resolve fail "all = 17 states incl. michigan, Ohio-only allowlist" EVENT=push REF=$MAIN CUTOVER_STATES=all PRODUCTION_ALLOWED_STATES=ohio GA_ID=$GA
+HELD="$(mktemp)"; jq '.states.texas.productionEligible=false | .states.texas.hold="test hold"' "$REG" > "$HELD"
+if env -i PATH="$PATH" REGISTRY="$HELD" OUT=/dev/null EVENT=workflow_dispatch REF=$MAIN IN_ENV=production IN_STATES=texas PRODUCTION_ALLOWED_STATES=ohio,texas GA_ID=$GA bash "$R" >/dev/null 2>&1; then bad "held state deployed"; else ok; fi; rm -f "$HELD"
+[ "$(jq '.states|length' "$REG")" = 17 ] && ok || bad "registry must list 17 states"
+[ "$(jq -r '.states.michigan.domain' "$REG")" = ihempmi.com ] && ok || bad "michigan domain must be ihempmi.com"
+! grep -q ihempmichigan.com <(jq -r '.states[].domain' "$REG") && ok || bad "ihempmichigan.com must never be a deploy domain"
 resolve fail "missing GA"                         EVENT=workflow_dispatch REF=$MAIN IN_ENV=production IN_STATES=ohio PRODUCTION_ALLOWED_STATES=ohio
 resolve fail "malformed GA"                       EVENT=workflow_dispatch REF=$MAIN IN_ENV=production IN_STATES=ohio PRODUCTION_ALLOWED_STATES=ohio GA_ID='G-1;x'
 resolve fail "injection-looking list"             EVENT=workflow_dispatch REF=$MAIN IN_ENV=pilot IN_STATES='ohio;rm -rf /'

@@ -74,8 +74,8 @@
       "domain": "ihempmi.com",
       "worker": "ihemp-michigan",
       "phase": "vercel",
-      "productionEligible": false,
-      "hold": "Michigan untouched until separately approved (IH-STATE restriction); never ihempmichigan.com"
+      "productionEligible": true,
+      "note": "ihempmi.com is part of the 17-site network and in scope (Dave 2026-12-14). ihempmichigan.com is a separate website: never deploy to it, never change its DNS or email"
     },
     "mississippi": {
       "domain": "ihempmississippi.com",
