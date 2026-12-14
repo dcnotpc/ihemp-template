@@ -104,7 +104,7 @@ jobs:
       ga: ${{ steps.resolve.outputs.ga }}
       skip: ${{ steps.narrow.outputs.skip || steps.resolve.outputs.skip }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           # history is needed to compare this commit with the one live on each site (cf-narrow)
           fetch-depth: 0
@@ -181,10 +181,10 @@ jobs:
         working-directory: .
         run: echo "verify_only=true - no build, no upload." && exit 0
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         if: ${{ !inputs.verify_only }}
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         if: ${{ !inputs.verify_only }}
         with:
           # wrangler 4.168.0 requires Node >= 22.12 (review H1)
