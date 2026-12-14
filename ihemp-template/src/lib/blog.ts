@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "fs";
 import path from "path";
 import matter from "gray-matter";
@@ -83,6 +84,9 @@ export type PostMeta = {
 };
 
 export type Post = PostMeta & {
+  // sha256 of the exact source file bytes. Rendered as <meta name="ihemp-content-sha256"> so the
+  // publisher can prove the live page is this exact version, not an older build (review H3).
+  sourceSha256: string;
   // Raw MDX/Markdown source — rendered at the page level via <MDXRemote source={post.content} />
   content: string;
 };
@@ -335,6 +339,7 @@ export function getPostBySlug(
 
   const fileContents = fs.readFileSync(filePath, "utf8");
   const { data, content } = matter(fileContents);
+  const sourceSha256 = createHash("sha256").update(fileContents, "utf8").digest("hex");
 
   const status = (data.status as PostStatus) || "draft";
 
@@ -348,5 +353,5 @@ export function getPostBySlug(
   // A post with states:["mi"] returns null (→ 404) on Alabama, Kentucky, etc.
   if (!isPostVisibleInState(meta, stateSlug)) return null;
 
-  return { ...meta, content };
+  return { ...meta, content, sourceSha256 };
 }

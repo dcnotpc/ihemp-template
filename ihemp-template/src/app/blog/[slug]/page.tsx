@@ -58,6 +58,8 @@ export async function generateMetadata(
   if (isUnpublished) {
     meta.robots = { index: false, follow: false };
   }
+  // Version fingerprint checked by the iHemp Ops publisher after each deploy (review H3).
+  meta.other = { ...(meta.other ?? {}), "ihemp-content-sha256": post.sourceSha256 };
   return meta;
 }
 
