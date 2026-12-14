@@ -63,6 +63,11 @@ on:
         description: "Deploy commit message (batch description / urgent article)"
         required: false
         default: "manual deploy"
+      verify_only:
+        description: "Only check this environment's Cloudflare credential (no build, no upload)"
+        type: boolean
+        required: false
+        default: false
 
   push:
     # main = production (gated by CUTOVER_STATES, see header).
@@ -145,9 +150,40 @@ jobs:
       STATE: ${{ matrix.state }}
       ENV: ${{ needs.resolve.outputs.env }}
     steps:
+      # The credential comes ONLY from this job's environment (cloudflare-production or
+      # cloudflare-pilot); repository-level Cloudflare secrets are not used (2026-12-14).
+      - name: Check Cloudflare credential (${{ needs.resolve.outputs.env }} environment)
+        working-directory: .
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          [ -n "${CLOUDFLARE_API_TOKEN}" ] || { echo "::error::No CLOUDFLARE_API_TOKEN secret in environment ${ENV}"; exit 1; }
+          [[ "${CLOUDFLARE_ACCOUNT_ID}" =~ ^[0-9a-f]{32}$ ]] || { echo "::error::Repository variable CLOUDFLARE_ACCOUNT_ID is missing or malformed"; exit 1; }
+          api() { curl -sS --max-time 20 -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/$1"; }
+          v="$(api user/tokens/verify)"
+          jq -e '.success and .result.status == "active"' <<<"$v" >/dev/null \
+            || v="$(api "accounts/${CLOUDFLARE_ACCOUNT_ID}/tokens/verify")"
+          jq -e '.success and .result.status == "active"' <<<"$v" >/dev/null \
+            || { echo "::error::Cloudflare token for ${ENV} is not valid and active"; exit 1; }
+          exp="$(jq -r '.result.expires_on // "never"' <<<"$v")"
+          if [ "$exp" != never ] && [ "$(date -d "$exp" +%s)" -lt "$(date -d '+30 days' +%s)" ]; then
+            echo "::warning::Cloudflare token for ${ENV} expires ${exp}: rotate it"
+          fi
+          api "accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts" | jq -e '.success' >/dev/null \
+            || { echo "::error::Cloudflare token for ${ENV} cannot read Workers in account ${CLOUDFLARE_ACCOUNT_ID:0:6}…"; exit 1; }
+          echo "Cloudflare credential for ${ENV}: active, Workers access OK, expires ${exp}"
+
+      - name: Stop here (verify-only run)
+        if: inputs.verify_only
+        working-directory: .
+        run: echo "verify_only=true - no build, no upload." && exit 0
+
       - uses: actions/checkout@v4
+        if: ${{ !inputs.verify_only }}
 
       - uses: actions/setup-node@v4
+        if: ${{ !inputs.verify_only }}
         with:
           # wrangler 4.168.0 requires Node >= 22.12 (review H1)
           node-version: "22.22"
@@ -155,15 +191,19 @@ jobs:
           cache-dependency-path: ihemp-template/package-lock.json
 
       - name: Install
+        if: ${{ !inputs.verify_only }}
         run: npm ci --no-audit --no-fund
 
       - name: Tests
+        if: ${{ !inputs.verify_only }}
         run: npm test --if-present
 
       - name: Validate content (same check main requires; review M2)
+        if: ${{ !inputs.verify_only }}
         run: npm run validate
 
       - name: Build static export
+        if: ${{ !inputs.verify_only }}
         env:
           NEXT_PUBLIC_STATE: ${{ matrix.state }}
           CF_PAGES: "1"
@@ -173,6 +213,7 @@ jobs:
         run: npm run build
 
       - name: Write build marker
+        if: ${{ !inputs.verify_only }}
         # Verified byte-for-byte after upload (review H2). Public: state, commit, run, env.
         env:
           SHA: ${{ github.sha }}
@@ -183,6 +224,7 @@ jobs:
           cat out/ihemp-build.json
 
       - name: Render Wrangler config
+        if: ${{ !inputs.verify_only }}
         run: |
           NAME="$(jq -r --arg s "$STATE" '.states[$s].worker' ../deploy/states.json)"
           [ "$ENV" = "pilot" ] && NAME="${NAME}-pilot"
@@ -199,7 +241,7 @@ jobs:
         # commit that changes DEPLOYABLE files supersedes this build: such a push always starts its
         # own run (same paths as the push trigger below). A newer docs-only commit does not, so
         # this build is still current and uploads.
-        if: needs.resolve.outputs.env == 'production'
+        if: ${{ !inputs.verify_only && (needs.resolve.outputs.env == 'production') }}
         working-directory: .
         env:
           EVENT: ${{ github.event_name }}
@@ -227,19 +269,21 @@ jobs:
           exit 1
 
       - name: Upload to Cloudflare (direct, zero build minutes)
+        if: ${{ !inputs.verify_only }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           # untrusted text passed via env, never interpolated into the script
           # wrangler pinned to the version used in the Task 4 pilot
           DEPLOY_MSG: ${{ inputs.message || github.event.head_commit.message || 'push' }}
         run: npx --yes wrangler@4.168.0 deploy --config "wrangler.${ENV}.toml" --message "${DEPLOY_MSG:0:100}"
 
       - name: Verify deployment
+        if: ${{ !inputs.verify_only }}
         working-directory: .
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           EXPECT_SHA: ${{ github.sha }}
           EXPECT_RUN: ${{ github.run_id }}
           GA_ID: ${{ needs.resolve.outputs.ga }}
