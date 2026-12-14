@@ -1,0 +1,117 @@
+{
+  "_doc": [
+    "Single source of truth for Cloudflare deploys and verification (IH-STATE, review M1/C5).",
+    "phase: vercel = live traffic still on Vercel (verify the Worker on workers.dev only);",
+    "       cloudflare = custom domain attached to the Worker (verify the custom domain too).",
+    "productionEligible: false blocks any production deploy of the state, whatever the repo variables say.",
+    "A production deploy also needs the state in repo variable PRODUCTION_ALLOWED_STATES (Dave's gate).",
+    "Changing this file is a reviewed change to main; change one state's phase only at its approved cutover."
+  ],
+  "version": 1,
+  "states": {
+    "alabama": {
+      "domain": "ihempalabama.com",
+      "worker": "ihemp-alabama",
+      "phase": "vercel",
+      "productionEligible": true
+    },
+    "arkansas": {
+      "domain": "ihemparkansas.com",
+      "worker": "ihemp-arkansas",
+      "phase": "vercel",
+      "productionEligible": true
+    },
+    "california": {
+      "domain": "ihempcalifornia.com",
+      "worker": "ihemp-california",
+      "phase": "vercel",
+      "productionEligible": true
+    },
+    "colorado": {
+      "domain": "ihempcolorado.com",
+      "worker": "ihemp-colorado",
+      "phase": "vercel",
+      "productionEligible": true,
+      "note": "Vercel serves apex -> www today while generated URLs use the apex; settle before its cutover (review M4)"
+    },
+    "florida": {
+      "domain": "ihempflorida.com",
+      "worker": "ihemp-florida",
+      "phase": "vercel",
+      "productionEligible": true
+    },
+    "georgia": {
+      "domain": "ihempgeorgia.com",
+      "worker": "ihemp-georgia",
+      "phase": "vercel",
+      "productionEligible": true
+    },
+    "indiana": {
+      "domain": "ihempindiana.com",
+      "worker": "ihemp-indiana",
+      "phase": "vercel",
+      "productionEligible": true
+    },
+    "iowa": {
+      "domain": "ihempiowa.com",
+      "worker": "ihemp-iowa",
+      "phase": "vercel",
+      "productionEligible": true
+    },
+    "kansas": {
+      "domain": "ihempkansas.com",
+      "worker": "ihemp-kansas",
+      "phase": "vercel",
+      "productionEligible": true
+    },
+    "kentucky": {
+      "domain": "ihempkentucky.com",
+      "worker": "ihemp-kentucky",
+      "phase": "vercel",
+      "productionEligible": true
+    },
+    "michigan": {
+      "domain": "ihempmi.com",
+      "worker": "ihemp-michigan",
+      "phase": "vercel",
+      "productionEligible": true,
+      "note": "ihempmi.com is part of the 17-site network and in scope (Dave 2026-12-14). ihempmichigan.com is a separate website: never deploy to it, never change its DNS or email"
+    },
+    "mississippi": {
+      "domain": "ihempmississippi.com",
+      "worker": "ihemp-mississippi",
+      "phase": "vercel",
+      "productionEligible": true
+    },
+    "nebraska": {
+      "domain": "ihempnebraska.com",
+      "worker": "ihemp-nebraska",
+      "phase": "vercel",
+      "productionEligible": true
+    },
+    "ohio": {
+      "domain": "ihempohio.com",
+      "worker": "ihemp-ohio",
+      "phase": "vercel",
+      "productionEligible": true
+    },
+    "oklahoma": {
+      "domain": "ihempoklahoma.com",
+      "worker": "ihemp-oklahoma",
+      "phase": "vercel",
+      "productionEligible": true
+    },
+    "tennessee": {
+      "domain": "ihemptennessee.com",
+      "worker": "ihemp-tennessee",
+      "phase": "vercel",
+      "productionEligible": true
+    },
+    "texas": {
+      "domain": "ihemptexas.com",
+      "worker": "ihemp-texas",
+      "phase": "vercel",
+      "productionEligible": true
+    }
+  }
+}

@@ -1,12 +1,13 @@
 import { getPostBySlug, getAllPosts, getEnvironment } from "@/lib/blog";
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import Image from "next/image";
+import StaticImage from "@/components/StaticImage";
 import { MDXRemote } from "next-mdx-remote/rsc";
 import { mdxComponents } from "@/lib/mdx-components";
 import type { Metadata } from "next";
 import DraftBanner from "@/components/DraftBanner";
 import { stateConfig } from "@/config/state";
+import { pageMetadata } from "@/lib/seo";
 
 // ─── Static params ─────────────────────────────────────────────────────────────
 // In production: only published posts that are visible on THIS state site
@@ -40,16 +41,26 @@ export async function generateMetadata(
   if (!post) return {};
 
   const isUnpublished = post.status !== "published";
+  const path = `/blog/${post.slug}`;
 
-  return {
+  const meta = pageMetadata({
+    path,
     title: post.title,
     description: post.excerpt,
-    // Non-published posts in preview/dev get noindex so search engines never
-    // index a draft that accidentally gets a shareable preview URL.
-    ...(isUnpublished
-      ? { robots: { index: false, follow: false } }
-      : {}),
-  };
+    type: "article",
+    image: post.featuredImage,
+    publishedTime: post.date ? new Date(post.date).toISOString() : undefined,
+    modifiedTime: post.reviewedAt ? new Date(post.reviewedAt).toISOString() : undefined,
+  });
+
+  // Non-published posts in preview/dev get noindex so search engines never
+  // index a draft that accidentally gets a shareable preview URL.
+  if (isUnpublished) {
+    meta.robots = { index: false, follow: false };
+  }
+  // Version fingerprint checked by the iHemp Ops publisher after each deploy (review H3).
+  meta.other = { ...(meta.other ?? {}), "ihemp-content-sha256": post.sourceSha256 };
+  return meta;
 }
 
 // ─── Page ──────────────────────────────────────────────────────────────────────
@@ -95,14 +106,13 @@ export default async function BlogPost({ params }: { params: Promise<{ slug: str
           {/* Featured image */}
           {post.featuredImage && (
             <div className="mb-8 -mx-8 md:-mx-12 -mt-8 rounded-t-2xl overflow-hidden">
-              <Image
+              <StaticImage
                 src={post.featuredImage}
                 alt={post.title}
                 width={900}
                 height={500}
                 className="w-full object-cover"
                 priority
-                unoptimized
               />
             </div>
           )}

@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import Image from 'next/image'
+import StaticImage from '@/components/StaticImage'
 import HeroTitle from '@/components/HeroTitle'
 import Countdown from '@/components/Countdown'
 import HempBanExplainer from '@/components/HempBanExplainer'
@@ -69,12 +69,11 @@ export default function Home() {
                   {/* Featured image or mint placeholder */}
                   <div className="relative h-48 overflow-hidden">
                     {post.featuredImage ? (
-                      <Image
+                      <StaticImage
                         src={post.featuredImage}
                         alt={post.title}
                         fill
                         className="object-cover group-hover:scale-105 transition-transform duration-300"
-                        sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
                       />
                     ) : (
                       <div className="h-full bg-hemp-sage/30 flex items-center justify-center">

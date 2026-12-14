@@ -1,0 +1,293 @@
+# iHemp — Cloudflare Workers Static Assets deployment
+#
+# Architecture (approved 2026-11-26):
+#   GitHub Actions builds the static export per state and uploads directly
+#   to Cloudflare Workers via wrangler (zero Cloudflare build minutes).
+#
+# Location (Task 5, 2026-12-13): GitHub only reads workflows from the
+# repository ROOT .github/workflows/. This file previously lived in the nested
+# app (ihemp-template/.github/), where GitHub never registered it. The app is
+# in the nested ihemp-template/ directory, so every step runs there.
+#
+# Publishing modes:
+#   • Immediate: dispatch this workflow right after an urgent article lands.
+#   • Weekly batch (default): one dispatch lists all affected states.
+#
+# Environments:
+#   • pilot:      worker ihemp-<state>-pilot, workers.dev URL,
+#                 NEXT_PUBLIC_PREVIEW=1 (noindex + robots disallow-all), no GA.
+#   • production: worker ihemp-<state>, canonical indexing, GA4.
+#
+# Production safety (fail-closed; IH-STATE review C5/M1/H1/H2, 2026-12-14):
+#   1. Per-state data lives in deploy/states.json (domain, worker, phase,
+#      productionEligible). Logic: .github/scripts/cf-resolve.sh (tested by
+#      .github/scripts/test-cf-scripts.sh).
+#   2. Production runs only from refs/heads/main. Push to main deploys ONLY
+#      CUTOVER_STATES (unset/empty => nothing).
+#   3. Every production state must be in repo variable PRODUCTION_ALLOWED_STATES
+#      (no default: empty => refused) AND productionEligible in the registry.
+#      A malformed list rejects the whole run.
+#   4. Production jobs run in environment "cloudflare-production" (required
+#      reviewer, main only). Production requires a well-formed NEXT_PUBLIC_GA_ID.
+#   5. Verification (.github/scripts/cf-verify.sh) requires this run's exact
+#      build marker (/ihemp-build.json: state, commit, run, env) on every URL,
+#      so stale Vercel content or a previous Worker cannot pass. The custom
+#      domain is verified per state when its registry phase is "cloudflare"
+#      (replaces the old global VERIFY_CUSTOM_DOMAIN variable).
+#   6. Push to main deploys only the CUTOVER_STATES the change affects
+#      (cf-narrow.sh + affected-states.mjs): compared with the commit live on each
+#      site, a template/config change keeps every state, a state article keeps
+#      that state, a shared article keeps its audience. Unknown => deploy.
+#      "[build all]" in the commit message deploys every cut-over state.
+#
+# Repo variables used: CUTOVER_STATES, PRODUCTION_ALLOWED_STATES, NEXT_PUBLIC_GA_ID, CLOUDFLARE_ACCOUNT_ID.
+# Secrets: CLOUDFLARE_API_TOKEN exists ONLY as an environment secret (cloudflare-production,
+# cloudflare-pilot; separate tokens, expire 2027-12-14). No repository-level Cloudflare secret.
+
+name: cf-deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      states:
+        description: "Comma-separated state slugs to deploy (default: ohio)"
+        required: false
+        default: "ohio"
+      env:
+        description: "Target environment"
+        type: choice
+        options:
+          - pilot
+          - production
+        required: true
+        default: pilot
+      message:
+        description: "Deploy commit message (batch description / urgent article)"
+        required: false
+        default: "manual deploy"
+      verify_only:
+        description: "Only check this environment's Cloudflare credential (no build, no upload)"
+        type: boolean
+        required: false
+        default: false
+
+  push:
+    # main = production (gated by CUTOVER_STATES, see header).
+    # task4-cf-pilot = pilot-only runs (env=pilot, states=ohio).
+    branches: [main, "task4-cf-pilot"]
+    paths:
+      - "ihemp-template/content/**"
+      - "ihemp-template/src/**"
+      - "ihemp-template/public/**"
+      - "ihemp-template/next.config.ts"
+      - "ihemp-template/package.json"
+      - "ihemp-template/package-lock.json"
+      - ".github/workflows/cf-deploy.yml"
+      - ".github/scripts/cf-*.sh"
+      - ".github/scripts/affected-states.mjs"
+      - "deploy/states.json"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: ihemp-template
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      states: ${{ steps.narrow.outputs.states || steps.resolve.outputs.states }}
+      env: ${{ steps.resolve.outputs.env }}
+      preview: ${{ steps.resolve.outputs.preview }}
+      ga: ${{ steps.resolve.outputs.ga }}
+      skip: ${{ steps.narrow.outputs.skip || steps.resolve.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # history is needed to compare this commit with the one live on each site (cf-narrow)
+          fetch-depth: 0
+      - id: resolve
+        working-directory: .
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          IN_STATES: ${{ inputs.states }}
+          IN_ENV: ${{ inputs.env }}
+          CUTOVER_STATES: ${{ vars.CUTOVER_STATES }}
+          PRODUCTION_ALLOWED_STATES: ${{ vars.PRODUCTION_ALLOWED_STATES }}
+          GA_ID: ${{ vars.NEXT_PUBLIC_GA_ID }}
+          REGISTRY: deploy/states.json
+        shell: bash
+        run: OUT="$GITHUB_OUTPUT" bash .github/scripts/cf-resolve.sh
+
+      # Push to main only: keep just the cut-over states this change affects. A shared template
+      # change keeps them all; a state article keeps that state; a shared article keeps its
+      # audience (before and after). Dispatch runs are explicit and never narrowed.
+      - id: narrow
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.resolve.outputs.skip != '1'
+        working-directory: .
+        env:
+          STATES: ${{ steps.resolve.outputs.states }}
+          REGISTRY: deploy/states.json
+          HEAD_SHA: ${{ github.sha }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        shell: bash
+        run: OUT="$GITHUB_OUTPUT" bash .github/scripts/cf-narrow.sh
+
+  build-deploy:
+    needs: resolve
+    if: needs.resolve.outputs.skip != '1'
+    runs-on: ubuntu-latest
+    environment: ${{ needs.resolve.outputs.env == 'production' && 'cloudflare-production' || 'cloudflare-pilot' }}
+    concurrency:
+      group: cf-${{ needs.resolve.outputs.env }}-${{ matrix.state }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        state: ${{ fromJson(needs.resolve.outputs.states) }}
+    env:
+      STATE: ${{ matrix.state }}
+      ENV: ${{ needs.resolve.outputs.env }}
+    steps:
+      # The credential comes ONLY from this job's environment (cloudflare-production or
+      # cloudflare-pilot); repository-level Cloudflare secrets are not used (2026-12-14).
+      - name: Check Cloudflare credential (${{ needs.resolve.outputs.env }} environment)
+        working-directory: .
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          [ -n "${CLOUDFLARE_API_TOKEN}" ] || { echo "::error::No CLOUDFLARE_API_TOKEN secret in environment ${ENV}"; exit 1; }
+          [[ "${CLOUDFLARE_ACCOUNT_ID}" =~ ^[0-9a-f]{32}$ ]] || { echo "::error::Repository variable CLOUDFLARE_ACCOUNT_ID is missing or malformed"; exit 1; }
+          api() { curl -sS --max-time 20 -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/$1"; }
+          v="$(api user/tokens/verify)"
+          jq -e '.success and .result.status == "active"' <<<"$v" >/dev/null \
+            || v="$(api "accounts/${CLOUDFLARE_ACCOUNT_ID}/tokens/verify")"
+          jq -e '.success and .result.status == "active"' <<<"$v" >/dev/null \
+            || { echo "::error::Cloudflare token for ${ENV} is not valid and active"; exit 1; }
+          exp="$(jq -r '.result.expires_on // "never"' <<<"$v")"
+          if [ "$exp" != never ] && [ "$(date -d "$exp" +%s)" -lt "$(date -d '+30 days' +%s)" ]; then
+            echo "::warning::Cloudflare token for ${ENV} expires ${exp}: rotate it"
+          fi
+          api "accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts" | jq -e '.success' >/dev/null \
+            || { echo "::error::Cloudflare token for ${ENV} cannot read Workers in account ${CLOUDFLARE_ACCOUNT_ID:0:6}…"; exit 1; }
+          echo "Cloudflare credential for ${ENV}: active, Workers access OK, expires ${exp}"
+
+      - name: Stop here (verify-only run)
+        if: inputs.verify_only
+        working-directory: .
+        run: echo "verify_only=true - no build, no upload." && exit 0
+
+      - uses: actions/checkout@v5
+        if: ${{ !inputs.verify_only }}
+
+      - uses: actions/setup-node@v5
+        if: ${{ !inputs.verify_only }}
+        with:
+          # wrangler 4.168.0 requires Node >= 22.12 (review H1)
+          node-version: "22.22"
+          cache: npm
+          cache-dependency-path: ihemp-template/package-lock.json
+
+      - name: Install
+        if: ${{ !inputs.verify_only }}
+        run: npm ci --no-audit --no-fund
+
+      - name: Tests
+        if: ${{ !inputs.verify_only }}
+        run: npm test --if-present
+
+      - name: Validate content (same check main requires; review M2)
+        if: ${{ !inputs.verify_only }}
+        run: npm run validate
+
+      - name: Build static export
+        if: ${{ !inputs.verify_only }}
+        env:
+          NEXT_PUBLIC_STATE: ${{ matrix.state }}
+          CF_PAGES: "1"
+          NEXT_PUBLIC_PREVIEW: ${{ needs.resolve.outputs.preview }}
+          NEXT_PUBLIC_GA_ID: ${{ needs.resolve.outputs.ga }}
+          NEXT_PUBLIC_BUILD_TAG: "gha-${{ github.run_id }}.${{ matrix.state }}"
+        run: npm run build
+
+      - name: Write build marker
+        if: ${{ !inputs.verify_only }}
+        # Verified byte-for-byte after upload (review H2). Public: state, commit, run, env.
+        env:
+          SHA: ${{ github.sha }}
+          RUN: ${{ github.run_id }}
+        run: |
+          jq -n --arg state "$STATE" --arg sha "$SHA" --arg run "$RUN" --arg env "$ENV" \
+            '{state:$state, sha:$sha, run:$run, env:$env}' > out/ihemp-build.json
+          cat out/ihemp-build.json
+
+      - name: Render Wrangler config
+        if: ${{ !inputs.verify_only }}
+        run: |
+          NAME="$(jq -r --arg s "$STATE" '.states[$s].worker' ../deploy/states.json)"
+          [ "$ENV" = "pilot" ] && NAME="${NAME}-pilot"
+          {
+            echo "name = \"${NAME}\""
+            # pinned to the pilot-tested date (review H1); change deliberately
+            echo "compatibility_date = \"2026-11-26\""
+            echo "assets = { directory = \"./out\", not_found_handling = \"404-page\" }"
+          } > "wrangler.${ENV}.toml"
+          echo "Deploying worker: ${NAME}"
+
+      - name: Refuse a superseded production release (review H3, re-review 2026-12-14)
+        # A run approved late must not upload an older build over a newer one. But only a newer
+        # commit that changes DEPLOYABLE files supersedes this build: such a push always starts its
+        # own run (same paths as the push trigger below). A newer docs-only commit does not, so
+        # this build is still current and uploads.
+        if: ${{ !inputs.verify_only && (needs.resolve.outputs.env == 'production') }}
+        working-directory: .
+        env:
+          EVENT: ${{ github.event_name }}
+          STATE: ${{ matrix.state }}
+          CUTOVER: ${{ vars.CUTOVER_STATES }}
+        run: |
+          git fetch --no-tags --depth=1 origin main
+          head="$(git rev-parse FETCH_HEAD)"
+          if [ "$head" = "$GITHUB_SHA" ]; then echo "main unchanged"; exit 0; fi
+          if git diff --quiet "$GITHUB_SHA" "$head" -- ihemp-template/content ihemp-template/src ihemp-template/public \
+               ihemp-template/next.config.ts ihemp-template/package.json ihemp-template/package-lock.json \
+               .github/workflows/cf-deploy.yml ':(glob).github/scripts/cf-*.sh' .github/scripts/affected-states.mjs deploy/states.json; then
+            echo "main is now ${head:0:7} but changes no deployable files; this build is current."
+            exit 0
+          fi
+          if res="$(node .github/scripts/affected-states.mjs --base "$GITHUB_SHA" --head "$head" --mode cloudflare)" \
+             && jq -e --arg s "$STATE" '(.all | not) and ((.states | index($s)) | not)' <<<"$res" >/dev/null; then
+            echo "main is now ${head:0:7}; its changes do not affect ${STATE}, so this build is current."
+            exit 0
+          fi
+          case ",${CUTOVER}," in
+            *",${STATE},"*) echo "::error::main is now ${head:0:7} with deployable changes; this run built ${GITHUB_SHA:0:7}. Not uploading a superseded release: the push run for ${head:0:7} deploys ${STATE}." ;;
+            *) echo "::error::main is now ${head:0:7} with deployable changes and ${STATE} is not in CUTOVER_STATES, so no push run will deploy it. Re-dispatch cf-deploy for ${STATE}." ;;
+          esac
+          exit 1
+
+      - name: Upload to Cloudflare (direct, zero build minutes)
+        if: ${{ !inputs.verify_only }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          # untrusted text passed via env, never interpolated into the script
+          # wrangler pinned to the version used in the Task 4 pilot
+          DEPLOY_MSG: ${{ inputs.message || github.event.head_commit.message || 'push' }}
+        run: npx --yes wrangler@4.168.0 deploy --config "wrangler.${ENV}.toml" --message "${DEPLOY_MSG:0:100}"
+
+      - name: Verify deployment
+        if: ${{ !inputs.verify_only }}
+        working-directory: .
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          EXPECT_SHA: ${{ github.sha }}
+          EXPECT_RUN: ${{ github.run_id }}
+          GA_ID: ${{ needs.resolve.outputs.ga }}
+          REGISTRY: deploy/states.json
+        run: bash .github/scripts/cf-verify.sh

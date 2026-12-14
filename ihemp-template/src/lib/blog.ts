@@ -1,12 +1,34 @@
+import { createHash } from "node:crypto";
 import fs from "fs";
 import path from "path";
 import matter from "gray-matter";
 import { validateFrontmatter } from "@/lib/content-validator";
 
-const postsDirectory = path.join(process.cwd(), "content/blog");
-
 // Supported extensions — .md during transition, .mdx going forward
 const SUPPORTED_EXTENSIONS = [".md", ".mdx"];
+
+// ─── Content directory layout (Task 4 selective-deployment reorg) ────────────
+//
+//   content/shared/blog/   — network-wide posts (states: ["all"] or multi-state)
+//   content/<state>/blog/  — single-state posts; deployed only with that state
+//   content/drafts/        — staging area, never loaded at build time
+//
+// A state build loads shared + its own state directory. On slug collision the
+// state-specific file wins (it is more specific).
+//
+const siteState = (process.env.NEXT_PUBLIC_STATE || "").toLowerCase();
+
+function getPostsDirectories(): string[] {
+  const dirs = [path.join(process.cwd(), "content/shared/blog")];
+  if (siteState) {
+    dirs.push(path.join(process.cwd(), "content", siteState, "blog"));
+  }
+  return dirs;
+}
+
+// Pipeline directory: the ihemp-ops publishing pipeline writes here (see
+// getPostDirectories). Not legacy: required for live publishing.
+const legacyPostsDirectory = path.join(process.cwd(), "content/blog");
 
 // ─── Environment-aware visibility ─────────────────────────────────────────────
 //
@@ -25,6 +47,8 @@ export function getEnvironment(): Environment {
   const vercelEnv = process.env.VERCEL_ENV;
   if (vercelEnv === "production") return "production";
   if (vercelEnv === "preview") return "preview";
+  // Cloudflare Pages sets CF_PAGES=1 at build time (production branch deploys only)
+  if (process.env.CF_PAGES) return "production";
   // Local dev: NODE_ENV === "development"; also catches test environments
   return "development";
 }
@@ -60,6 +84,9 @@ export type PostMeta = {
 };
 
 export type Post = PostMeta & {
+  // sha256 of the exact source file bytes. Rendered as <meta name="ihemp-content-sha256"> so the
+  // publisher can prove the live page is this exact version, not an older build (review H3).
+  sourceSha256: string;
   // Raw MDX/Markdown source — rendered at the page level via <MDXRemote source={post.content} />
   content: string;
 };
@@ -108,9 +135,43 @@ export function deriveExcerptFromBody(body: string, maxLength = 160): string {
 
 // ─── Internal helpers ─────────────────────────────────────────────────────────
 
+function getPostDirectories(): string[] {
+  // Load order = precedence (later wins on slug collision):
+  //   shared  <  state  <  content/blog
+  // content/blog/ is where the live ihemp-ops publishing pipeline
+  // (ihemp-ops run-publish-tasks and unpublish-lifecycle) writes and
+  // deletes articles, so it must ALWAYS be loaded, not only as a fallback.
+  // Visibility per state is still enforced by the `states` frontmatter.
+  return [...getPostsDirectories(), legacyPostsDirectory];
+}
+
+/**
+ * Read all post files from the shared + state directories.
+ * Returns [slug, filePath] with state-specific files winning slug collisions.
+ */
+function collectPostFiles(): Map<string, string> {
+  const slugMap = new Map<string, string>();
+  // shared, then state, then content/blog → later overwrites earlier
+  for (const dir of getPostDirectories()) {
+    if (!fs.existsSync(dir)) continue;
+    const files = fs.readdirSync(dir).filter((f) =>
+      SUPPORTED_EXTENSIONS.some((ext) => f.endsWith(ext))
+    );
+    for (const filename of files) {
+      const ext = SUPPORTED_EXTENSIONS.find((e) => filename.endsWith(e))!;
+      const slug = filename.slice(0, -ext.length);
+      slugMap.set(slug, path.join(dir, filename));
+    }
+  }
+  return slugMap;
+}
+
 function findPostFile(slug: string): string | null {
+  const winning = collectPostFiles().get(slug);
+  if (winning) return winning;
+  // Fallback: legacy single directory
   for (const ext of SUPPORTED_EXTENSIONS) {
-    const filePath = path.join(postsDirectory, `${slug}${ext}`);
+    const filePath = path.join(legacyPostsDirectory, `${slug}${ext}`);
     if (fs.existsSync(filePath)) return filePath;
   }
   return null;
@@ -187,25 +248,10 @@ export function getAllPosts(
 
   const { stateSlug, includeUnpublished = false } = opts;
 
-  if (!fs.existsSync(postsDirectory)) return [];
+  const slugMap = collectPostFiles();
+  if (slugMap.size === 0) return [];
 
-  const files = fs.readdirSync(postsDirectory).filter((f) =>
-    SUPPORTED_EXTENSIONS.some((ext) => f.endsWith(ext))
-  );
-
-  // Deduplicate slugs — if both .md and .mdx exist, prefer .mdx
-  const slugMap = new Map<string, string>();
-  for (const filename of files) {
-    const ext = SUPPORTED_EXTENSIONS.find((e) => filename.endsWith(e))!;
-    const slug = filename.slice(0, -ext.length);
-    const existing = slugMap.get(slug);
-    if (!existing || (existing.endsWith(".md") && ext === ".mdx")) {
-      slugMap.set(slug, filename);
-    }
-  }
-
-  const posts: (PostMeta | null)[] = Array.from(slugMap.entries()).map(([slug, filename]) => {
-    const filePath = path.join(postsDirectory, filename);
+  const posts: (PostMeta | null)[] = Array.from(slugMap.entries()).map(([slug, filePath]) => {
     const fileContents = fs.readFileSync(filePath, "utf8");
     const { data, content: body } = matter(fileContents);
 
@@ -293,6 +339,7 @@ export function getPostBySlug(
 
   const fileContents = fs.readFileSync(filePath, "utf8");
   const { data, content } = matter(fileContents);
+  const sourceSha256 = createHash("sha256").update(fileContents, "utf8").digest("hex");
 
   const status = (data.status as PostStatus) || "draft";
 
@@ -306,5 +353,5 @@ export function getPostBySlug(
   // A post with states:["mi"] returns null (→ 404) on Alabama, Kentucky, etc.
   if (!isPostVisibleInState(meta, stateSlug)) return null;
 
-  return { ...meta, content };
+  return { ...meta, content, sourceSha256 };
 }

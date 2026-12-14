@@ -15,21 +15,32 @@ import { validateFrontmatter } from "./src/lib/content-validator";
 //
 // ─────────────────────────────────────────────────────────────────────────────
 
-const CONTENT_DIR = path.join(process.cwd(), "content/blog");
+// All directories the site loads posts from (see src/lib/blog.ts).
+function contentDirs(): string[] {
+  const root = path.join(process.cwd(), "content");
+  const dirs = [path.join(root, "blog"), path.join(root, "shared", "blog")];
+  if (fs.existsSync(root)) {
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || ["blog", "shared", "drafts"].includes(entry.name)) continue;
+      dirs.push(path.join(root, entry.name, "blog"));
+    }
+  }
+  return dirs.filter((d) => fs.existsSync(d));
+}
 const SUPPORTED_EXTENSIONS = [".md", ".mdx"];
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
 
 function runBuildTimeValidation(): void {
-  if (!fs.existsSync(CONTENT_DIR)) return;
-
-  const files = fs
-    .readdirSync(CONTENT_DIR)
-    .filter((f) => SUPPORTED_EXTENSIONS.some((ext) => f.endsWith(ext)));
+  const files = contentDirs().flatMap((dir) =>
+    fs
+      .readdirSync(dir)
+      .filter((f) => SUPPORTED_EXTENSIONS.some((ext) => f.endsWith(ext)))
+      .map((f) => path.join(dir, f))
+  );
 
   const failures: { file: string; errors: string[] }[] = [];
 
-  for (const filename of files) {
-    const filePath = path.join(CONTENT_DIR, filename);
+  for (const filePath of files) {
     const raw = fs.readFileSync(filePath, "utf8");
     const { data, content: body } = matter(raw);
     const result = validateFrontmatter(data, filePath, body);
@@ -82,7 +93,8 @@ runBuildTimeValidation();
 // ─── Next.js config ───────────────────────────────────────────────────────────
 
 const nextConfig: NextConfig = {
-  output: "standalone",
+  // Cloudflare Pages: fully static export (no server runtime, no image optimizer)
+  output: "export",
   env: {
     NEXT_PUBLIC_STATE: process.env.NEXT_PUBLIC_STATE || "colorado",
   },

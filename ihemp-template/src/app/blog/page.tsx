@@ -1,13 +1,22 @@
 import { getAllPosts } from "@/lib/blog";
 import { stateConfig } from "@/config/state";
 import BlogCard from "@/components/BlogCard";
+import { pageMetadata } from "@/lib/seo";
+
+export const metadata = pageMetadata({
+  path: "/blog",
+  title: `${stateConfig.pages.blog.title} | ${stateConfig.siteName}`,
+  description: `Latest ${stateConfig.name} hemp news, compliance updates, and industry insights.`,
+});
 
 export default function Blog() {
   // Always filter to published-only on the blog index, regardless of environment.
   // Draft/review posts are accessible at their canonical URL (/blog/[slug]) in
   // preview with a DraftBanner, but must never appear in the public listing —
   // the listing has no visual status indicator and would mislead reviewers.
-  const posts = getAllPosts({ stateSlug: stateConfig.slug, includeUnpublished: false });
+  const posts = getAllPosts({ stateSlug: stateConfig.slug, includeUnpublished: true }).filter(
+    (p) => p.status === "published"
+  );
 
   return (
     <main className="max-w-6xl mx-auto px-4 py-16">
