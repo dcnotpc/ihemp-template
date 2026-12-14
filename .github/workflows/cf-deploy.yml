@@ -34,6 +34,11 @@
 #      so stale Vercel content or a previous Worker cannot pass. The custom
 #      domain is verified per state when its registry phase is "cloudflare"
 #      (replaces the old global VERIFY_CUSTOM_DOMAIN variable).
+#   6. Push to main deploys only the CUTOVER_STATES the change affects
+#      (cf-narrow.sh + affected-states.mjs): compared with the commit live on each
+#      site, a template/config change keeps every state, a state article keeps
+#      that state, a shared article keeps its audience. Unknown => deploy.
+#      "[build all]" in the commit message deploys every cut-over state.
 #
 # Repo variables used: CUTOVER_STATES, PRODUCTION_ALLOWED_STATES, NEXT_PUBLIC_GA_ID.
 
@@ -72,6 +77,7 @@ on:
       - "ihemp-template/package-lock.json"
       - ".github/workflows/cf-deploy.yml"
       - ".github/scripts/cf-*.sh"
+      - ".github/scripts/affected-states.mjs"
       - "deploy/states.json"
 
 permissions:
@@ -85,17 +91,16 @@ jobs:
   resolve:
     runs-on: ubuntu-latest
     outputs:
-      states: ${{ steps.resolve.outputs.states }}
+      states: ${{ steps.narrow.outputs.states || steps.resolve.outputs.states }}
       env: ${{ steps.resolve.outputs.env }}
       preview: ${{ steps.resolve.outputs.preview }}
       ga: ${{ steps.resolve.outputs.ga }}
-      skip: ${{ steps.resolve.outputs.skip }}
+      skip: ${{ steps.narrow.outputs.skip || steps.resolve.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: |
-            deploy
-            .github/scripts
+          # history is needed to compare this commit with the one live on each site (cf-narrow)
+          fetch-depth: 0
       - id: resolve
         working-directory: .
         env:
@@ -109,6 +114,20 @@ jobs:
           REGISTRY: deploy/states.json
         shell: bash
         run: OUT="$GITHUB_OUTPUT" bash .github/scripts/cf-resolve.sh
+
+      # Push to main only: keep just the cut-over states this change affects. A shared template
+      # change keeps them all; a state article keeps that state; a shared article keeps its
+      # audience (before and after). Dispatch runs are explicit and never narrowed.
+      - id: narrow
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.resolve.outputs.skip != '1'
+        working-directory: .
+        env:
+          STATES: ${{ steps.resolve.outputs.states }}
+          REGISTRY: deploy/states.json
+          HEAD_SHA: ${{ github.sha }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        shell: bash
+        run: OUT="$GITHUB_OUTPUT" bash .github/scripts/cf-narrow.sh
 
   build-deploy:
     needs: resolve
@@ -192,8 +211,13 @@ jobs:
           if [ "$head" = "$GITHUB_SHA" ]; then echo "main unchanged"; exit 0; fi
           if git diff --quiet "$GITHUB_SHA" "$head" -- ihemp-template/content ihemp-template/src ihemp-template/public \
                ihemp-template/next.config.ts ihemp-template/package.json ihemp-template/package-lock.json \
-               .github/workflows/cf-deploy.yml ':(glob).github/scripts/cf-*.sh' deploy/states.json; then
+               .github/workflows/cf-deploy.yml ':(glob).github/scripts/cf-*.sh' .github/scripts/affected-states.mjs deploy/states.json; then
             echo "main is now ${head:0:7} but changes no deployable files; this build is current."
+            exit 0
+          fi
+          if res="$(node .github/scripts/affected-states.mjs --base "$GITHUB_SHA" --head "$head" --mode cloudflare)" \
+             && jq -e --arg s "$STATE" '(.all | not) and ((.states | index($s)) | not)' <<<"$res" >/dev/null; then
+            echo "main is now ${head:0:7}; its changes do not affect ${STATE}, so this build is current."
             exit 0
           fi
           case ",${CUTOVER}," in
