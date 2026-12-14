@@ -83,7 +83,19 @@ for URL in "${URLS[@]}"; do
   [ "$(get "$URL/" home)" = "200" ] || fail "home not 200 on $URL"
   [ "$(get "$URL/robots.txt" robots)" = "200" ] || fail "robots.txt not 200 on $URL"
   [ "$(get "$URL/__ihemp-missing-$EXPECT_RUN" missing)" = "404" ] || fail "missing page does not return 404 on $URL"
-  robots_disallow_all() { tr -d '\r' < "$TMP/robots.body" | grep -qiE '^[[:space:]]*Disallow:[[:space:]]*/[[:space:]]*$'; }
+  # round 3: only the "User-agent: *" group decides whether everything is blocked (a rule for one bot is not)
+  robots_disallow_all() {
+    tr -d '\r' < "$TMP/robots.body" | awk '
+      BEGIN { star = 0; ingroup = 0; hit = 0 }
+      { line = $0; sub(/#.*/, "", line); gsub(/^[ \t]+|[ \t]+$/, "", line) }
+      line == "" { next }
+      tolower(line) ~ /^user-agent:/ {
+        if (!ingroup) { star = 0; ingroup = 1 }
+        a = line; sub(/^[^:]*:[ \t]*/, "", a); if (a == "*") star = 1; next }
+      { ingroup = 0 }
+      star && tolower(line) ~ /^disallow:[ \t]*\/[ \t]*$/ { hit = 1 }
+      END { exit hit ? 0 : 1 }'
+  }
   noindex() { grep -qiE '<meta[^>]*name="robots"[^>]*noindex' "$TMP/home.body" || grep -qiE '^x-robots-tag:.*noindex' "$TMP/home.hdr"; }
 
   if [ "$ENV" = "pilot" ]; then

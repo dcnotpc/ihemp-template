@@ -81,6 +81,7 @@ mksite() { # mksite <dir> <state> <sha> <run> <env> <variant>
     echo '<html><head><meta name="robots" content="noindex"></head></html>' > "$d/index.html"
   else
     [ "$6" = norobots ] || printf 'User-Agent: *\nAllow: /\n\nSitemap: https://%s/sitemap.xml\n' "$dom" > "$d/robots.txt"
+    [ "$6" = onebot ] && printf 'User-agent: BadBot\nDisallow: /\n\nUser-agent: *\nAllow: /\n\nSitemap: https://%s/sitemap.xml\n' "$dom" > "$d/robots.txt"
     [ "$6" = blockrobots ] && printf 'User-Agent: *\nDisallow: /\n\nSitemap: https://%s/sitemap.xml\n' "$dom" > "$d/robots.txt"
     local canon="https://$dom"; [ "$6" = badcanon ] && canon="https://ihemp-ohio.vercel.app"
     local ga='<script src="https://www.googletagmanager.com/gtag/js?id=G-44PZCDXHG4"></script>'; [ "$6" = noga ] && ga=""
@@ -102,6 +103,7 @@ mksite badcanon  ohio  $SHA $RUN production badcanon
 mksite noga      ohio  $SHA $RUN production noga
 mksite mixedmap  ohio  $SHA $RUN production mixedmap
 mksite multimap  ohio  $SHA $RUN production multimap
+mksite onebot    ohio  $SHA $RUN production onebot
 mksite pilotidx  ohio  $SHA $RUN pilot ok; echo '<html><head></head></html>' > "$W/pilotidx/index.html"
 mksite pilot     ohio  $SHA $RUN pilot ok
 mksite pilotprod ohio  $SHA $RUN pilot ok; mksite pilotprod ohio $SHA $RUN production ok  # production build on pilot env marker mismatch below
@@ -126,6 +128,7 @@ verify fail "canonical on wrong host"            badcanon production
 verify fail "GA missing"                         noga production
 verify fail "sitemap lists a longer/mixed host"  mixedmap production
 verify fail "multi-line sitemap with another host" multimap production
+verify pass "robots blocks one bot only (not sitewide)" onebot production
 verify fail "pilot home without noindex"         pilotidx pilot
 verify pass "pilot build"                        pilot pilot
 verify fail "production build verified as pilot" good pilot
