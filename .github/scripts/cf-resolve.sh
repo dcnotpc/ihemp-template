@@ -26,11 +26,22 @@ die() { echo "::error::$*" >&2; exit 1; }
 KNOWN="$(jq -r '.states | keys[]' "$REGISTRY")" || die "registry $REGISTRY is not valid JSON"
 [ -n "$KNOWN" ] || die "registry has no states"
 
-# parse_list <label> <value>: prints sorted unique slugs, or exits on any bad token
+# parse_list <label> <value> [noall]: prints sorted unique slugs, or exits on any bad token.
+# Whitespace is trimmed around tokens only ("ohio, texas" is fine; "o hio" is rejected, re-review).
 parse_list() {
-  local label="$1" raw="${2//[[:space:]]/}"
-  [ -z "$raw" ] && return 0
-  if [ "$raw" = "all" ]; then echo "$KNOWN"; return 0; fi
+  local label="$1" raw t out="" IFS_SAVE="$IFS"
+  IFS=','; read -r -a toks <<<"$2"; IFS="$IFS_SAVE"
+  for t in "${toks[@]}"; do
+    t="${t#"${t%%[![:space:]]*}"}"; t="${t%"${t##*[![:space:]]}"}"
+    [[ "$t" =~ [[:space:]] ]] && die "$label is malformed: '$2' (space inside a state name)"
+    out="${out:+$out,}$t"
+  done
+  raw="$out"
+  [ -z "${raw//,/}" ] && { [ -z "$raw" ] && return 0; die "$label is malformed: '$2'"; }
+  if [ "$raw" = "all" ]; then
+    [ "${3:-}" = "noall" ] && die "$label may not be 'all'; list the states explicitly"
+    echo "$KNOWN"; return 0
+  fi
   [[ "$raw" =~ ^[a-z]+(,[a-z]+)*$ ]] || die "$label is malformed: '$2' (expected e.g. ohio,texas)"
   local s
   for s in ${raw//,/ }; do
@@ -64,7 +75,7 @@ case "$env" in
     preview=0; ga="$GA_ID"
     [ "$REF" = "refs/heads/main" ] || die "production deploys only from refs/heads/main (got '$REF')"
     if [ "$skip" = 0 ]; then
-      allowed="$(parse_list PRODUCTION_ALLOWED_STATES "$PRODUCTION_ALLOWED_STATES")"
+      allowed="$(parse_list PRODUCTION_ALLOWED_STATES "$PRODUCTION_ALLOWED_STATES" noall)"
       [ -n "$allowed" ] || die "PRODUCTION_ALLOWED_STATES is empty or unset; refusing production"
       for s in $states; do
         grep -qx "$s" <<<"$allowed" || die "'$s' is not in PRODUCTION_ALLOWED_STATES"

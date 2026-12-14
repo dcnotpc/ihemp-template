@@ -175,16 +175,32 @@ jobs:
           } > "wrangler.${ENV}.toml"
           echo "Deploying worker: ${NAME}"
 
-      - name: Refuse a superseded production release (review H3)
-        # A run approved late must not upload an older build over a newer one.
+      - name: Refuse a superseded production release (review H3, re-review 2026-12-14)
+        # A run approved late must not upload an older build over a newer one. But only a newer
+        # commit that changes DEPLOYABLE files supersedes this build: such a push always starts its
+        # own run (same paths as the push trigger below). A newer docs-only commit does not, so
+        # this build is still current and uploads.
         if: needs.resolve.outputs.env == 'production'
         working-directory: .
+        env:
+          EVENT: ${{ github.event_name }}
+          STATE: ${{ matrix.state }}
+          CUTOVER: ${{ vars.CUTOVER_STATES }}
         run: |
-          head="$(git ls-remote origin refs/heads/main | cut -f1)"
-          if [ "$head" != "$GITHUB_SHA" ]; then
-            echo "::error::main is now ${head:0:7}; this run built ${GITHUB_SHA:0:7}. Not uploading a superseded release (the newer run deploys)."
-            exit 1
+          git fetch --no-tags --depth=1 origin main
+          head="$(git rev-parse FETCH_HEAD)"
+          if [ "$head" = "$GITHUB_SHA" ]; then echo "main unchanged"; exit 0; fi
+          if git diff --quiet "$GITHUB_SHA" "$head" -- ihemp-template/content ihemp-template/src ihemp-template/public \
+               ihemp-template/next.config.ts ihemp-template/package.json ihemp-template/package-lock.json \
+               .github/workflows/cf-deploy.yml .github/scripts deploy/states.json; then
+            echo "main is now ${head:0:7} but changes no deployable files; this build is current."
+            exit 0
           fi
+          case ",${CUTOVER}," in
+            *",${STATE},"*) echo "::error::main is now ${head:0:7} with deployable changes; this run built ${GITHUB_SHA:0:7}. Not uploading a superseded release: the push run for ${head:0:7} deploys ${STATE}." ;;
+            *) echo "::error::main is now ${head:0:7} with deployable changes and ${STATE} is not in CUTOVER_STATES, so no push run will deploy it. Re-dispatch cf-deploy for ${STATE}." ;;
+          esac
+          exit 1
 
       - name: Upload to Cloudflare (direct, zero build minutes)
         env:

@@ -54,6 +54,13 @@ resolve fail "malformed allowlist rejects run"    EVENT=workflow_dispatch REF=$M
 resolve fail "empty dispatch list"                EVENT=workflow_dispatch REF=$MAIN IN_ENV=pilot IN_STATES=''
 resolve fail "push to another branch"             EVENT=push REF=refs/heads/feature CUTOVER_STATES=ohio PRODUCTION_ALLOWED_STATES=ohio GA_ID=$GA
 resolve fail "unknown env"                        EVENT=workflow_dispatch REF=$MAIN IN_ENV=staging IN_STATES=ohio
+# re-review 2026-12-14 (C5): trim around tokens only; no 'all' in the production allowlist
+resolve fail "space inside a name ('o hio')"      EVENT=workflow_dispatch REF=$MAIN IN_ENV=pilot IN_STATES='o hio'
+resolve fail "'a ll' is not all"                  EVENT=workflow_dispatch REF=$MAIN IN_ENV=pilot IN_STATES='a ll'
+resolve pass "spaces around tokens are trimmed"   EVENT=workflow_dispatch REF=$MAIN IN_ENV=pilot IN_STATES=' ohio , michigan '
+resolve fail "empty token rejected"               EVENT=workflow_dispatch REF=$MAIN IN_ENV=pilot IN_STATES='ohio,,texas'
+resolve fail "allowlist 'all' refused"            EVENT=workflow_dispatch REF=$MAIN IN_ENV=production IN_STATES=ohio PRODUCTION_ALLOWED_STATES=all GA_ID=$GA
+resolve pass "allowlist with spaces trimmed"      EVENT=workflow_dispatch REF=$MAIN IN_ENV=production IN_STATES=ohio PRODUCTION_ALLOWED_STATES=' ohio ' GA_ID=$GA
 
 # ---------- cf-verify.sh against a local server ----------
 W="$(mktemp -d)"; trap 'kill $SRV 2>/dev/null; rm -rf "$W"' EXIT
@@ -72,6 +79,7 @@ mksite() { # mksite <dir> <state> <sha> <run> <env> <variant>
     local ga='<script src="https://www.googletagmanager.com/gtag/js?id=G-44PZCDXHG4"></script>'; [ "$6" = noga ] && ga=""
     echo "<html><head><link rel=\"canonical\" href=\"$canon\"/>$ga</head></html>" > "$d/index.html"
     echo "<urlset><url><loc>https://$dom/</loc></url></urlset>" > "$d/sitemap.xml"
+    [ "$6" = mixedmap ] && echo "<urlset><url><loc>https://$dom/</loc></url><url><loc>https://$dom.evil.example/x</loc></url></urlset>" > "$d/sitemap.xml"
   fi
 }
 SHA=b703f20e502ec4bd41d659898cd5217d523af2fa; RUN=12345
@@ -84,6 +92,7 @@ mksite norobots  ohio  $SHA $RUN production norobots
 mksite blockrob  ohio  $SHA $RUN production blockrobots
 mksite badcanon  ohio  $SHA $RUN production badcanon
 mksite noga      ohio  $SHA $RUN production noga
+mksite mixedmap  ohio  $SHA $RUN production mixedmap
 mksite pilot     ohio  $SHA $RUN pilot ok
 mksite pilotprod ohio  $SHA $RUN pilot ok; mksite pilotprod ohio $SHA $RUN production ok  # production build on pilot env marker mismatch below
 (cd "$W" && exec python3 -m http.server "$PORT" --bind 127.0.0.1 >/dev/null 2>&1) & SRV=$!
@@ -105,6 +114,7 @@ verify fail "missing robots.txt"                 norobots production
 verify fail "robots disallow-all in production"  blockrob production
 verify fail "canonical on wrong host"            badcanon production
 verify fail "GA missing"                         noga production
+verify fail "sitemap lists a longer/mixed host"  mixedmap production
 verify pass "pilot build"                        pilot pilot
 verify fail "production build verified as pilot" good pilot
 verify fail "pilot verified as production"       pilot production

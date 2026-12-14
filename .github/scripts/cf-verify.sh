@@ -95,7 +95,11 @@ for URL in "${URLS[@]}"; do
     [ -n "$GA_ID" ] && grep -qF "$GA_ID" "$TMP/home.body" || fail "GA id $GA_ID missing on $URL"
     grep -qiE "<link[^>]*rel=\"canonical\"[^>]*href=\"https://$DOMAIN/?\"" "$TMP/home.body" || fail "home canonical is not https://$DOMAIN on $URL"
     [ "$(get "$URL/sitemap.xml" sitemap)" = "200" ] || fail "sitemap.xml not 200 on $URL"
-    grep -qF "<loc>https://$DOMAIN" "$TMP/sitemap.body" || fail "sitemap does not list https://$DOMAIN URLs on $URL"
+    grep -qF "<loc>https://$DOMAIN/" "$TMP/sitemap.body" || grep -qxF "<loc>https://$DOMAIN</loc>" <(grep -oE '<loc>[^<]*</loc>' "$TMP/sitemap.body") \
+      || fail "sitemap does not list https://$DOMAIN URLs on $URL"
+    # every <loc> must be on exactly this host (re-review: no mixed or longer hosts)
+    bad="$(grep -oE '<loc>[^<]*</loc>' "$TMP/sitemap.body" | grep -vE "^<loc>https://${DOMAIN//./\\.}(/[^<]*)?</loc>$" | head -1 || true)"
+    [ -z "$bad" ] || fail "sitemap lists a URL on another host: $bad"
   fi
   echo "Verified $URL ($STATE $ENV ${EXPECT_SHA:0:7} run $EXPECT_RUN)"
 done
