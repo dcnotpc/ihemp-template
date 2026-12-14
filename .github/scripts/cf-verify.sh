@@ -38,9 +38,9 @@ cf_api() {
     "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$1"
 }
 
-URLS=()
+URLS=(); KINDS=()   # KINDS: workers.dev | custom (decides the X-Robots-Tag rule below)
 if [ -n "${WORKERS_DEV_URL:-}" ]; then
-  URLS+=("$WORKERS_DEV_URL")
+  URLS+=("$WORKERS_DEV_URL"); KINDS+=(workers.dev)
 else
   : "${CLOUDFLARE_API_TOKEN:?}" "${CLOUDFLARE_ACCOUNT_ID:?}"
   acct="$(cf_api workers/subdomain)"
@@ -50,16 +50,17 @@ else
   scr="$(cf_api "workers/scripts/$WORKER/subdomain")"
   [ "$(jq -r .success <<<"$scr")" = "true" ] || fail "workers.dev status lookup failed for $WORKER: $(jq -c .errors <<<"$scr")"
   if [ "$(jq -r .result.enabled <<<"$scr")" = "true" ]; then
-    URLS+=("https://${WORKER}.${SUB}.workers.dev")
+    URLS+=("https://${WORKER}.${SUB}.workers.dev"); KINDS+=(workers.dev)
   elif [ "$ENV" = "pilot" ] || [ "$PHASE" != "cloudflare" ]; then
     fail "$WORKER has workers.dev disabled and no custom domain to verify"
   fi
 fi
 if [ "$ENV" = "production" ] && [ "$PHASE" = "cloudflare" ]; then
-  URLS+=("${CUSTOM_URL:-https://$DOMAIN}")
+  URLS+=("${CUSTOM_URL:-https://$DOMAIN}"); KINDS+=(custom)
 fi
 
-for URL in "${URLS[@]}"; do
+for idx in "${!URLS[@]}"; do
+  URL="${URLS[$idx]}"; KIND="${KINDS[$idx]}"
   # 1. Exact build marker (retry while the new version propagates)
   ok=0
   for i in $(seq 1 "$MARKER_TRIES"); do
@@ -96,19 +97,29 @@ for URL in "${URLS[@]}"; do
       star && tolower(line) ~ /^disallow:[ \t]*\/[ \t]*$/ { hit = 1 }
       END { exit hit ? 0 : 1 }'
   }
-  noindex() { grep -qiE '<meta[^>]*name="robots"[^>]*noindex' "$TMP/home.body" || grep -qiE '^x-robots-tag:.*noindex' "$TMP/home.hdr"; }
+  meta_noindex() { grep -qiE '<meta[^>]*name="robots"[^>]*noindex' "$TMP/home.body"; }
+  hdr_noindex() { tr -d '\r' < "$TMP/$1.hdr" | grep -qiE '^x-robots-tag:.*noindex'; }
+
+  # 3. Dave 2026-12-14: a workers.dev address is never indexable (X-Robots-Tag from out/_headers);
+  #    a custom domain must never carry that header.
+  if [ "$KIND" = workers.dev ]; then
+    for f in home robots; do hdr_noindex "$f" || fail "$f response on $URL lacks X-Robots-Tag: noindex (workers.dev must not be indexed)"; done
+  else
+    ! hdr_noindex home || fail "X-Robots-Tag noindex on custom domain $URL"
+  fi
 
   if [ "$ENV" = "pilot" ]; then
     robots_disallow_all || fail "pilot robots.txt is not disallow-all on $URL"
-    noindex || fail "pilot home page is not noindex on $URL"
+    meta_noindex || fail "pilot home page has no noindex meta tag on $URL"
     ! grep -qi 'googletagmanager' "$TMP/home.body" || fail "GA tag on pilot $URL"
   else
     ! robots_disallow_all || fail "production robots.txt blocks indexing on $URL"
     tr -d '\r' < "$TMP/robots.body" | grep -qx "Sitemap: https://$DOMAIN/sitemap.xml" || fail "robots.txt sitemap line is not https://$DOMAIN/sitemap.xml on $URL"
-    ! noindex || fail "noindex on production $URL"
+    ! meta_noindex || fail "noindex meta tag in the production build on $URL"
     [ -n "$GA_ID" ] && grep -qF "$GA_ID" "$TMP/home.body" || fail "GA id $GA_ID missing on $URL"
     grep -qiE "<link[^>]*rel=\"canonical\"[^>]*href=\"https://$DOMAIN/?\"" "$TMP/home.body" || fail "home canonical is not https://$DOMAIN on $URL"
     [ "$(get "$URL/sitemap.xml" sitemap)" = "200" ] || fail "sitemap.xml not 200 on $URL"
+    [ "$KIND" != workers.dev ] || hdr_noindex sitemap || fail "sitemap on $URL lacks X-Robots-Tag: noindex"
     # round 2: locations may span lines; strip whitespace (URLs contain none) before extracting
     tr -d ' \t\r\n' < "$TMP/sitemap.body" | grep -oE '<loc>[^<]*</loc>' > "$TMP/locs" || true
     [ -s "$TMP/locs" ] || fail "sitemap lists no URLs on $URL"

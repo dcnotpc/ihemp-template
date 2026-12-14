@@ -225,6 +225,20 @@ jobs:
             '{state:$state, sha:$sha, run:$run, env:$env}' > out/ihemp-build.json
           cat out/ihemp-build.json
 
+      - name: Keep workers.dev addresses out of search engines
+        if: ${{ !inputs.verify_only }}
+        # Dave 2026-12-14: the workers.dev test address must never be indexed; canonical tags alone
+        # are not enough. Cloudflare static-assets _headers rules match on the host
+        # (developers.cloudflare.com/workers/static-assets/headers): only *.workers.dev hosts match,
+        # so a custom domain (e.g. ihempohio.com) never gets this header. Placeholders do not match
+        # ".", so version-preview hosts need their own rule. cf-verify.sh checks both sides.
+        run: |
+          [ ! -e out/_headers ] || { echo "::error::out/_headers already exists; merge the rules deliberately"; exit 1; }
+          printf '%s\n' \
+            'https://:worker.:account.workers.dev/*' '  X-Robots-Tag: noindex' \
+            'https://:version.:worker.:account.workers.dev/*' '  X-Robots-Tag: noindex' > out/_headers
+          cat out/_headers
+
       - name: Render Wrangler config
         if: ${{ !inputs.verify_only }}
         run: |

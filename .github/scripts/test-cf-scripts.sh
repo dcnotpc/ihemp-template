@@ -75,6 +75,7 @@ PORT=$((20000 + RANDOM % 20000))
 mksite() { # mksite <dir> <state> <sha> <run> <env> <variant>
   local d="$W/$1"; mkdir -p "$d"
   local dom; dom="$(jq -r --arg s "$2" '.states[$s].domain' "$REG")"
+  [ "$6" = noxrobots ] || touch "$d/_xrobots"   # local server adds X-Robots-Tag: noindex, like out/_headers on workers.dev
   [ "$6" != nomarker ] && jq -n --arg state "$2" --arg sha "$3" --arg run "$4" --arg env "$5" '{state:$state,sha:$sha,run:$run,env:$env}' > "$d/ihemp-build.json"
   if [ "$5" = pilot ]; then
     printf 'User-Agent: *\nDisallow: /\n' > "$d/robots.txt"
@@ -106,8 +107,21 @@ mksite multimap  ohio  $SHA $RUN production multimap
 mksite onebot    ohio  $SHA $RUN production onebot
 mksite pilotidx  ohio  $SHA $RUN pilot ok; echo '<html><head></head></html>' > "$W/pilotidx/index.html"
 mksite pilot     ohio  $SHA $RUN pilot ok
+mksite noxrob    ohio  $SHA $RUN production noxrobots
+mksite pilotnox  ohio  $SHA $RUN pilot noxrobots
+mksite custom    ohio  $SHA $RUN production noxrobots   # a custom domain: no X-Robots-Tag
 mksite pilotprod ohio  $SHA $RUN pilot ok; mksite pilotprod ohio $SHA $RUN production ok  # production build on pilot env marker mismatch below
-(cd "$W" && exec python3 -m http.server "$PORT" --bind 127.0.0.1 >/dev/null 2>&1) & SRV=$!
+cat > "$W/srv.py" <<'PY'
+import http.server, os, sys
+class H(http.server.SimpleHTTPRequestHandler):
+    def end_headers(self):
+        site = self.path.lstrip("/").split("/")[0].split("?")[0]
+        if site and os.path.exists(os.path.join(os.getcwd(), site, "_xrobots")): self.send_header("X-Robots-Tag", "noindex")
+        super().end_headers()
+    def log_message(self, *a): pass
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PY
+(cd "$W" && exec python3 srv.py "$PORT" >/dev/null 2>&1) & SRV=$!
 for i in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 0.1; done
 
 verify() { # verify <pass|fail> <desc> <site> <env> [registry] [custom-site]
@@ -133,10 +147,13 @@ verify fail "pilot home without noindex"         pilotidx pilot
 verify pass "pilot build"                        pilot pilot
 verify fail "production build verified as pilot" good pilot
 verify fail "pilot verified as production"       pilot production
+verify fail "workers.dev without X-Robots-Tag (production)" noxrob production
+verify fail "workers.dev without X-Robots-Tag (pilot)"      pilotnox pilot
 
 # per-state custom-domain verification (M1): only states in phase "cloudflare"
 CFREG="$W/states-cf.json"; jq '.states.ohio.phase="cloudflare"' "$REG" > "$CFREG"
-verify pass "phase cloudflare: worker + custom domain both current" good production "$CFREG" good
+verify pass "phase cloudflare: worker + custom domain both current" good production "$CFREG" custom
+verify fail "phase cloudflare: custom domain sends X-Robots-Tag noindex" good production "$CFREG" good
 verify fail "phase cloudflare: custom domain still stale (Vercel)"  good production "$CFREG" nomarker
 verify pass "phase vercel: custom domain not probed"                good production "$REG" nomarker
 
