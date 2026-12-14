@@ -135,7 +135,7 @@ function getPostDirectories(): string[] {
   // Load order = precedence (later wins on slug collision):
   //   shared  <  state  <  content/blog
   // content/blog/ is where the live ihemp-ops publishing pipeline
-  // (publish-content.yml, run-publish-tasks, unpublish-lifecycle) writes and
+  // (ihemp-ops run-publish-tasks and unpublish-lifecycle) writes and
   // deletes articles, so it must ALWAYS be loaded, not only as a fallback.
   // Visibility per state is still enforced by the `states` frontmatter.
   return [...getPostsDirectories(), legacyPostsDirectory];
